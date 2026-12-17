@@ -73,7 +73,7 @@ export function launchConfigurations(launchText, tasksText) {
   const tasks = tasksText ? parseJsonc(tasksText) : {}
   const commands = new Map()
   for (const task of Array.isArray(tasks.tasks) ? tasks.tasks : []) {
-    if (typeof task?.label === 'string' && typeof task?.command === 'string') commands.set(task.label, task.command)
+    if (typeof task?.label === 'string' && typeof task?.command === 'string') commands.set(task.label, [task.command, ...(Array.isArray(task.args) ? task.args.filter((v) => typeof v === 'string').map(shellQuote) : [])].join(' '))
   }
   const list = []
   for (const entry of Array.isArray(launch.configurations) ? launch.configurations : []) {
@@ -82,13 +82,22 @@ export function launchConfigurations(launchText, tasksText) {
     if (typeof name !== 'string' || typeof type !== 'string' || !/^(dart|flutter)$/i.test(type)) continue
     const args = Array.isArray(entry.args) ? entry.args.filter((a) => typeof a === 'string') : []
     const preLaunchTask = typeof entry.preLaunchTask === 'string' ? entry.preLaunchTask : null
-    list.push({ name, args, preLaunchTask, preCommand: preLaunchTask ? (commands.get(preLaunchTask) ?? null) : null })
+    const config = { name, args, preLaunchTask, preCommand: preLaunchTask ? (commands.get(preLaunchTask) ?? null) : null }
+    for (const key of ['program', 'cwd', 'env', 'deviceId', 'toolArgs', 'flutterMode', 'request']) {
+      if (entry[key] != null) config[key] = entry[key]
+    }
+    list.push(config)
   }
   return list
 }
 
 const plain = /^[A-Za-z0-9_@%+=:,./-]+$/
-const shellQuote = (value) => (plain.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`)
+export function shellQuote(value) {
+  if (typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Invalid terminal argument in launch configuration')
+  if (plain.test(value)) return value
+  const quote = process.platform === 'win32' ? "''" : `'\\''`
+  return `'${value.replaceAll("'", quote)}'`
+}
 
 // `[preLaunchTask &&] flutter run <args> -d <device>`. Values come from the repository's own launch.json.
 // shortcut: `&&` assumes PowerShell 7+ on Windows (not 5.1), revisit if Orca exposes the terminal shell.

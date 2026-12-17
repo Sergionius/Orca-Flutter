@@ -57,13 +57,14 @@ Orca has no launch contribution point, so Run reads the workspace's `.vscode/lau
 `.vscode/tasks.json`, like Dart-Code:
 
 - The **Configuration** section at the top of the panel lists every `dart`/`flutter` entry. Click one to
-  select it; the choice is stored per plugin and resolved again on each run, so edits apply.
+  select it. Device and configuration choices are stored per workspace and resolved again on each run.
 - Run, Profile, Release and Attach append that entry's `args` (`--flavor uat --no-dds` …) and run its
   `preLaunchTask` command before `flutter run`: `./setup_env.sh uat && fvm flutter run --flavor uat -d <device>`.
 - `preLaunchTask` matches a `label` in `.vscode/tasks.json`; a task with no `command` is skipped.
 - No entry selected: plain `flutter run`, as before.
-- Only `args` and `preLaunchTask` are used. `cwd`, `env`, `deviceId`, `toolArgs`, `${workspaceFolder}`-style
-  variables, `dependsOn` and the `args` of a task are ignored.
+- Supports `program` (Flutter target), `cwd` inside the workspace, `toolArgs`, `deviceId`, `flutterMode`, `request: attach`, and string task arguments. Explicit target/device flags take precedence over configuration fields, then the panel device. Run honors `flutterMode`; dedicated Profile/Release actions override it.
+- `${workspaceFolder}`, `${workspaceRoot}` and `${workspaceFolderBasename}` expand in launch paths, arguments and environment values. VS Code commands, inputs and task dependency graphs are not implemented.
+- `env` accepts string values on POSIX terminals. The terminal command includes these values and can enter shell history. Do not put credentials in the configuration.
 - The task command comes from the repository and runs unreviewed in the terminal. It is shown in the
   panel and when you select the entry, so select entries only in repositories you trust.
 - Chaining uses `&&`, so Windows needs PowerShell 7+ (Windows PowerShell 5.1 has no `&&`).

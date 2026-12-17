@@ -21,6 +21,7 @@ import { killStale, killTree, pageUrl, startTooling } from './dtd.mjs'
 import { cancelInspect, toggle as toggleVm, vmWsUrl } from './vm.mjs'
 import { dartCommand, flutterCommand, SDK_MODES } from './sdk.mjs'
 import { launchConfigurations as parseLaunchConfigurations, runCommandText } from './launch.mjs'
+import { launchPlan } from './launch-plan.mjs'
 
 const execAsync = promisify(exec)
 const execFileAsync = promisify(execFile)
@@ -103,7 +104,7 @@ async function focusedWorkspace(orca) {
   // shortcut: FVM is detected only on this machine; SSH and runtime workspaces use plain `flutter`. Revisit with remote support.
   const path = !ws?.hostId || ws.hostId === 'local' ? (ws?.path ?? null) : null
   const mode = await sdkMode(orca)
-  return { id: ctx.workspaceId, path, flutter: flutterCommand(path, mode), dart: dartCommand(path, mode) }
+  return { id: ctx.workspaceId, path, mode, flutter: flutterCommand(path, mode), dart: dartCommand(path, mode) }
 }
 
 // With enter: false the command is typed but not run, so the user can finish it (e.g. the project name).
@@ -224,7 +225,11 @@ export function createSession(orca, onChange) {
     const ws = await focusedWorkspace(orca)
     const configurations = launchList(ws)
     const selected = preferences.get(ws.id)?.configuration
-    return { workspaceId: ws.id, configurations, selected: configurations.some((c) => c.name === selected) ? selected : null }
+    return {
+      workspaceId: ws.id,
+      configurations: configurations.map(({ name, program, preCommand, deviceId, flutterMode }) => ({ name, program, preCommand, deviceId, flutterMode })),
+      selected: configurations.some((c) => c.name === selected) ? selected : null
+    }
   }
 
   async function selectConfiguration(name, expectedId) {
@@ -306,14 +311,24 @@ export function createSession(orca, onChange) {
     }
     const { configuration, device } = preferences.get(ws.id) ?? {}
     const chosen = configuration ? launchList(ws).find((c) => c.name === configuration) : null
-    if (configuration && !chosen) orca.log(`Launch configuration not found: ${configuration}`)
-    const text = runCommandText(`${ws.flutter} ${kind.args}`, chosen?.args ?? [], chosen?.preCommand ?? null, device?.id)
-    const { terminalId } = await orca.host.call('terminal.create', { workspaceId: ws.id, title: kind.title, command: text })
+    if (configuration && !chosen) {
+      await remember(ws.id, { configuration: null })
+      throw new Error('The saved launch configuration was removed. Select another one or run again for defaults.')
+    }
+    const plan = chosen ? launchPlan(chosen, ws, kind, device, ws.mode) : null
+    const text = plan?.command ?? runCommandText(`${ws.flutter} ${kind.args}`, [], null, device?.id)
+    const deviceId = plan?.deviceId ?? device?.id
+    const title = plan?.attach ? RUN_KINDS.attach.title : kind.title
+    const { terminalId } = await orca.host.call('terminal.create', { workspaceId: ws.id, title, command: text })
     lastKind = kindId
     // Record ownership before focus: a focus failure must not orphan a running command.
-    setRun({ terminalId, workspaceId: ws.id, state: 'starting', links: {}, title: kind.title.replace('Flutter: ', ''), device: device?.name ?? null, mode: kind.mode, root: ws.path })
+    setRun({
+      terminalId, workspaceId: ws.id, state: 'starting', links: {}, title: title.replace('Flutter: ', ''),
+      deviceId, device: deviceId === device?.id ? device?.name ?? null : deviceId,
+      mode: plan?.mode ?? kind.mode, root: plan?.cwd ?? ws.path
+    })
     await orca.host.call('terminal.focus', { terminalId })
-    return text
+    return chosen ? `Started ${chosen.name}` : text
   }
 
   // Flutter reads single keys from its terminal (r reload, R restart, q quit, p debug paint, v DevTools...).
@@ -415,7 +430,7 @@ export function createSession(orca, onChange) {
             // DTD only accepts the websocket form (http://... gives "Connection failed").
             vmServiceUri: run.links.vmService ? (vmWsUrl(run.links.vmService) ?? undefined) : undefined,
             flutterMode: run.mode,
-            flutterDeviceId: device?.id,
+            flutterDeviceId: run.deviceId,
             debuggerType: 'Flutter',
             projectRootPath: run.root
           }

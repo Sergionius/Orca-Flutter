@@ -27,7 +27,7 @@ type Snapshot = {
   state: string
   session: { title: string; device: string | null } | null
 }
-type LaunchConfiguration = { name: string; args: string[]; preLaunchTask: string | null; preCommand: string | null }
+type LaunchConfiguration = { name: string; program?: string; deviceId?: string; flutterMode?: string; preCommand: string | null }
 type Project = { platforms: string[]; extensions: string[] }
 type Problem = { severity: string; file: string; line: number; message: string; display: string }
 
@@ -207,7 +207,7 @@ function LaunchConfigurations() {
             key={c.name}
             icon="play"
             title={c.name}
-            description={[c.preCommand ? `runs: ${c.preCommand}` : '', c.args.join(' ')].filter(Boolean).join(' · ') || undefined}
+            description={[c.program, c.deviceId, c.flutterMode, c.preCommand ? `runs: ${c.preCommand}` : ''].filter(Boolean).join(' · ') || undefined}
             current={c.name === chosen}
             onPress={() => void pickConfiguration(c.name)}
           />
