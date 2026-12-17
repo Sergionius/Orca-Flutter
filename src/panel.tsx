@@ -3,6 +3,8 @@
 // three buttons of the original header (new project, DevTools, doctor) live in the sections instead.
 import {
   atom,
+  Button,
+  shell,
   Collapsible,
   Grid,
   Heading,
@@ -81,7 +83,20 @@ async function guarded(work: () => Promise<string | void>): Promise<void> {
 }
 
 // 120 s is the longest a request may wait: Pub Get for All Projects and starting DevTools take longer than the 30 s default.
-const act = (id: string) => guarded(async () => (await plugin.request('flutter.do', { id }, { timeoutMs: 120000 })).message)
+const fallback = atom<{ message: string; externalUrl: string } | null>(null)
+
+function panelAction(name: 'flutter.do' | 'flutter.openDevToolsPage', input: { id: string } | { page: string }) {
+  const request = generation
+  set(fallback, null)
+  return guarded(async () => {
+    const reply = await plugin.request(name, input, { timeoutMs: 120000 })
+    if (request !== generation) return
+    if (!reply.externalUrl) return reply.message
+    set(fallback, { message: reply.message, externalUrl: reply.externalUrl })
+  })
+}
+
+const act = (id: string) => panelAction('flutter.do', { id })
 
 // Platform types of the devices and emulators decide which "Enable <platform>" rows show (Dart-Code device_manager.ts).
 async function refreshProject(): Promise<void> {
@@ -155,8 +170,7 @@ const enablePlatform = (platform: string) =>
   guarded(async () => (await plugin.request('flutter.enablePlatform', { platform })).message)
 
 // A DevTools page opens in a browser tab inside Orca, connected to the running app.
-const openDevTools = (page: string) =>
-  guarded(async () => (await plugin.request('flutter.openDevToolsPage', { page }, { timeoutMs: 60000 })).message)
+const openDevTools = (page: string) => panelAction('flutter.openDevToolsPage', { page })
 
 const analyze = () =>
   guarded(async () => {
@@ -177,6 +191,7 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
     if (id === workspaceId) return
     workspaceId = id
     generation++
+    set(fallback, null)
     set(result, null)
     set(problems, null)
     set(configs, [])
@@ -283,6 +298,7 @@ function Devices() {
 }
 
 function DevTools() {
+  const link = read(fallback)
   const running = read(session) !== null
   const { extensions } = read(project)
   return (
@@ -291,6 +307,15 @@ function DevTools() {
         <Heading>DevTools</Heading>
         <IconButton icon="open-external" label="Open DevTools in the browser" onPress={() => void act('openDevTools')} />
       </Row>
+      {link ? (
+        <Stack gap="xs">
+          <Text muted>{link.message}</Text>
+          <Button icon="open-external" onPress={() => void guarded(async () => {
+            const { opened } = await shell.openExternal(link.externalUrl)
+            if (opened && read(fallback)?.externalUrl === link.externalUrl) set(fallback, null)
+          })}>Open in browser</Button>
+        </Stack>
+      ) : null}
       <Grid columns={2} gap="xs">
         {[0, 1].map((column) => (
           <List key={column} label={column === 0 ? 'DevTools pages' : 'More DevTools pages'}>
