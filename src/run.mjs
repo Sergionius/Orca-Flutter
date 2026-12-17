@@ -67,6 +67,7 @@ export function isInside(root, file) {
 // Newest matching line wins. A line that matches nothing keeps the previous state (returns null).
 const RULES = [
   [/Application finished\.|Lost connection to device/, 'idle'],
+  [/^\s*(?:Error: )?(?:Failed to build iOS app|Error launching application on |Gradle task \S+ failed with exit code |Failed to compile application\.|Build process failed\.)/, 'idle'],
   [/Performing hot reload/, 'reloading'],
   [/Performing hot restart/, 'restarting'],
   [/Reloaded \d+ of \d+ libraries|Restarted application in|Flutter run key commands/, 'running'],

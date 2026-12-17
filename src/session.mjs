@@ -241,23 +241,48 @@ export function createSession(orca, onChange) {
     return runCommand({ tool: 'flutter', title: 'Flutter: Launch Emulator', args: `emulators --launch ${id}` })
   }
 
+  let launching = false
   async function startRun(kindId = 'run') {
+    if (launching) throw new Error('A Flutter launch is already in progress.')
+    launching = true
+    try {
+      return await launch(kindId)
+    } finally {
+      launching = false
+    }
+  }
+
+  // A failed read or focus can mean a busy host, not a closed terminal.
+  async function terminalGone(current) {
+    try {
+      const { terminals, truncated } = await orca.host.call('terminal.list', { workspaceId: current.workspaceId })
+      return !truncated && !terminals.some((t) => t.id === current.terminalId)
+    } catch {
+      return false
+    }
+  }
+
+  async function launch(kindId) {
     const kind = RUN_KINDS[kindId]
     lastKind = kindId
     if (run) {
+      const current = run
       try {
-        await orca.host.call('terminal.focus', { terminalId: run.terminalId })
+        await orca.host.call('terminal.focus', { terminalId: current.terminalId })
         return 'Already running: showing its terminal'
-      } catch {
-        run = null // the terminal was closed
+      } catch (error) {
+        if (!(await terminalGone(current)) || run !== current) throw error
+        setRun(null)
       }
     }
     const ws = await focusedWorkspace(orca)
     const chosen = configuration ? (await launchList()).find((c) => c.name === configuration) : null
     if (configuration && !chosen) orca.log(`Launch configuration not found: ${configuration}`)
     const text = runCommandText(`${ws.flutter} ${kind.args}`, chosen?.args ?? [], chosen?.preCommand ?? null, device?.id)
-    const terminalId = await openTerminal(orca, ws.id, kind.title, text)
-    setRun({ terminalId, state: 'starting', links: {}, title: kind.title.replace('Flutter: ', ''), device: device?.name ?? null, mode: kind.mode, root: ws.path })
+    const { terminalId } = await orca.host.call('terminal.create', { workspaceId: ws.id, title: kind.title, command: text })
+    // Record ownership before focus: a focus failure must not orphan a running command.
+    setRun({ terminalId, workspaceId: ws.id, state: 'starting', links: {}, title: kind.title.replace('Flutter: ', ''), device: device?.name ?? null, mode: kind.mode, root: ws.path })
+    await orca.host.call('terminal.focus', { terminalId })
     return text
   }
 
@@ -639,17 +664,23 @@ export function createSession(orca, onChange) {
   }
 
   async function tick() {
-    if (!run) return
+    const current = run
+    if (!current) return
+    let lines
     try {
-      const { lines } = await orca.host.call('terminal.read', { terminalId: run.terminalId, maxLines: 60 })
+      const output = await orca.host.call('terminal.read', { terminalId: current.terminalId, maxLines: 60 })
+      lines = output.lines
+    } catch {
+      if (await terminalGone(current) && run === current) setRun(null)
+      return
+    }
+    if (run === current) {
       const state = detectState(lines)
       const links = { ...run.links, ...extractLinks(lines) }
       if (state === 'idle') setRun(null)
       else if ((state && state !== run.state) || JSON.stringify(links) !== JSON.stringify(run.links)) {
         setRun({ ...run, state: state ?? run.state, links })
       }
-    } catch {
-      setRun(null) // the terminal is gone
     }
   }
 
