@@ -45,6 +45,8 @@ async function orcaCli(args) {
     try {
       return (await execFileAsync(cli, args, { timeout: 20_000, windowsHide: true })).stdout
     } catch (error) {
+      // Only retry discovery. A CLI that responded has already attempted the command.
+      if (error.code !== 'ENOENT') throw error
       last = error
     }
   }
@@ -70,16 +72,28 @@ async function titleTab(pageId, worktree, title) {
 
 // `worktree` is the workspace folder: without it Orca uses the worktree of the calling process, which is not ours.
 // `title` names the tab; it is set after the page loads, without making the caller wait.
-export async function openOrcaTab(url, { split, worktree, title } = {}) {
+export async function openOrcaTab(url, { split, worktree, title } = {}, cli = orcaCli) {
   const args = ['tab', 'create', '--url', url, '--json', ...(split ? ['--split', split] : []), ...(worktree ? ['--worktree', `path:${worktree}`] : [])]
-  let out
+  let id
   try {
-    out = await orcaCli(args)
+    const reply = JSON.parse(await cli(args))
+    if (!reply.ok) throw new Error(reply.error?.code)
+    id = reply.result?.browserPageId
   } catch (error) {
-    throw new Error(`Could not open a tab in Orca (${error?.message ?? 'orca CLI not found'}). Open ${url} in a browser.`)
+    const disabled = [error.stdout, error.stderr, error.message].some((text) => text?.includes('browser_use_disabled'))
+    throw new TabUnavailable(url, disabled)
   }
-  const id = JSON.parse(out).result?.browserPageId
   if (title && id) void titleTab(id, worktree, title).catch(() => {})
+}
+
+// Keep VM service tokens out of error messages, logs and panel text. The user must click to open the link.
+export class TabUnavailable extends Error {
+  constructor(url, disabled) {
+    super(disabled ? 'Agent Browser Use is off in Orca.' : 'Orca could not open a browser tab.')
+    const target = URL.parse(url)
+    if (target?.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) &&
+        target.port && !target.username && !target.password) this.externalUrl = target.href
+  }
 }
 
 // Long-running sessions. All of them accept r, R and q in their terminal.

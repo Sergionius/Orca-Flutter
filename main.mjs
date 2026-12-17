@@ -1,7 +1,7 @@
 import { dirname } from 'node:path'
 import { formatDart } from './src/format.mjs'
 import { dartCommand } from './src/sdk.mjs'
-import { createSession, sdkMode } from './src/session.mjs'
+import { createSession, sdkMode, TabUnavailable } from './src/session.mjs'
 
 // Actions that open a new terminal with one SDK command. `tool` picks `flutter` or `dart` (both FVM-aware).
 // `enter: false` types the command and leaves the rest (a name, a package) to the user.
@@ -93,10 +93,19 @@ export default async function activate(orca) {
 
   for (const [id, action] of Object.entries(actions)) orca.commands.register(`flutter.${id}`, action)
 
+  async function panelAction(action) {
+    try {
+      return { message: await action() }
+    } catch (error) {
+      if (!(error instanceof TabUnavailable) || !error.externalUrl) throw error
+      return { message: error.message, externalUrl: error.externalUrl }
+    }
+  }
+
   // The panel is a trust boundary: only ids from the table run, never an arbitrary string.
   orca.panels.handle('flutter.do', async ({ id }) => {
     if (!Object.hasOwn(actions, id)) throw new Error(`Unknown Flutter command: ${id}`)
-    return { message: await actions[id]() }
+    return panelAction(actions[id])
   })
   orca.panels.handle('flutter.devices', async () => ({ devices: await session.devices(), ...session.snapshot() }))
   orca.panels.handle('flutter.launchConfigurations', () => session.launchConfigurations())
@@ -104,7 +113,7 @@ export default async function activate(orca) {
   orca.panels.handle('flutter.selectDevice', async ({ id, workspaceId }) => ({ message: await session.selectDevice(id, workspaceId) }))
   orca.panels.handle('flutter.emulators', async () => ({ emulators: await session.emulators() }))
   orca.panels.handle('flutter.launchEmulator', async ({ id }) => ({ message: await session.launchEmulator(id) }))
-  orca.panels.handle('flutter.openDevToolsPage', async ({ page }) => ({ message: await session.openDevToolsPage({ page }) }))
+  orca.panels.handle('flutter.openDevToolsPage', ({ page }) => panelAction(() => session.openDevToolsPage({ page })))
   orca.panels.handle('flutter.project', ({ platformTypes } = {}) => session.project(platformTypes))
   orca.panels.handle('flutter.enablePlatform', async ({ platform }) => ({ message: await session.enablePlatform(platform) }))
   orca.panels.handle('flutter.analyze', () => session.analyze())
