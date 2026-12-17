@@ -77,7 +77,7 @@ test('every action id the panel triggers exists in the manifest', () => {
 test('the panel DevTools pages match the ones in run.mjs', async () => {
   const { DEVTOOLS_PAGES } = await import('./run.mjs')
   const full = readFileSync(new URL('./panel.tsx', import.meta.url), 'utf8')
-  const source = full.slice(full.indexOf('const DEVTOOLS_PAGES'), full.indexOf('const DEVICE_ICONS'))
+  const source = full.slice(full.indexOf('const DEVTOOLS_PAGES'), full.indexOf('const status ='))
   const ids = [...source.matchAll(/\{ id: '([a-z-]+)', title: '[^']+', icon: '[a-z-]+'/g)].map((m) => m[1])
   assert.deepEqual(ids, DEVTOOLS_PAGES.map((p) => p.id))
 })

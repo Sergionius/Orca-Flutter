@@ -104,7 +104,9 @@ export default async function activate(orca) {
   }
 
   // The panel is a trust boundary: only ids from the table run, never an arbitrary string.
-  orca.panels.handle('flutter.do', async ({ id }) => {
+  orca.panels.handle('flutter.do', async ({ id, workspaceId }) => {
+    if (workspaceId && session.snapshot().workspaceId !== workspaceId) throw new Error('Workspace changed. Try again.')
+    if (id === 'runDebug') return panelAction(() => session.startRun('runDebug'))
     if (!Object.hasOwn(actions, id)) throw new Error(`Unknown Flutter command: ${id}`)
     return panelAction(actions[id])
   })

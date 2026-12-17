@@ -1,8 +1,7 @@
-// The Flutter Sidebar of the Dart-Code extension, drawn with Orca components: Debug Sessions, Devices,
-// DevTools and DevTools Extensions, in that order, then Flutter Tools. Orca panels have no header actions, so the
-// three buttons of the original header (new project, DevTools, doctor) live in the sections instead.
+// The worker owns session state. The panel only keeps transient UI choices for this workspace.
 import {
   atom,
+  Badge,
   Button,
   Select,
   shell,
@@ -30,7 +29,10 @@ type Snapshot = {
   device: { id: string; name: string } | null
   configuration: string | null
   state: string
-  session: { title: string; device: string | null } | null
+  progress?: string
+  error?: string
+  logs?: string[]
+  session: { title: string; device: string | null; mode: string } | null
 }
 type LaunchConfiguration = { name: string; program?: string; deviceId?: string; flutterMode?: string; preCommand: string | null }
 type Project = { platforms: string[]; extensions: string[] }
@@ -50,7 +52,12 @@ const DEVTOOLS_PAGES: { id: string; title: string; icon: string; needsSession?: 
   { id: 'dtd', title: 'DTD Tools', icon: 'settings' }
 ]
 
-const DEVICE_ICONS: Record<string, string> = { android: 'rocket', ios: 'rocket', web: 'globe' }
+const status = atom('idle')
+const progress = atom('')
+const runError = atom('')
+const logLines = atom<string[]>([])
+const mode = atom('')
+const pending = atom(false)
 
 let workspaceId: string | null = null
 let generation = 0
@@ -67,7 +74,8 @@ const configuration = atom<string | null>(null)
 const result = atom<{ tone: 'success' | 'danger'; text: string } | null>(null)
 
 function fail(error: unknown): void {
-  set(result, { tone: 'danger', text: error instanceof Error ? error.message : String(error) })
+  const text = error instanceof Error ? error.message : String(error)
+  set(result, { tone: 'danger', text: text.replace(/(?:https?|wss?):\/\/\S+/g, '[link]').slice(0, 1500) })
 }
 
 function apply(snapshot: Snapshot): void {
@@ -77,6 +85,10 @@ function apply(snapshot: Snapshot): void {
   set(selected, snapshot.device?.id ?? null)
   set(configuration, snapshot.configuration ?? null)
   set(session, snapshot.session ?? null)
+  set(status, snapshot.state)
+  set(progress, snapshot.progress ?? '')
+  set(runError, snapshot.error ?? '')
+  set(logLines, snapshot.logs ?? [])
 }
 
 async function guarded(work: () => Promise<string | void>): Promise<void> {
@@ -96,7 +108,7 @@ function panelAction(name: 'flutter.do' | 'flutter.openDevToolsPage', input: { i
   const request = generation
   set(fallback, null)
   return guarded(async () => {
-    const reply = await plugin.request(name, input, { timeoutMs: 120000 })
+    const reply = await plugin.request(name, { ...input, workspaceId }, { timeoutMs: 120000 })
     if (request !== generation) return
     if (!reply.externalUrl) return reply.message
     set(fallback, { message: reply.message, externalUrl: reply.externalUrl })
@@ -104,6 +116,12 @@ function panelAction(name: 'flutter.do' | 'flutter.openDevToolsPage', input: { i
 }
 
 const act = (id: string) => panelAction('flutter.do', { id })
+
+async function selecting(action: () => Promise<void>) {
+  const request = generation
+  set(pending, true)
+  try { await action() } finally { if (request === generation) set(pending, false) }
+}
 
 // Platform types of the devices and emulators decide which "Enable <platform>" rows show (Dart-Code device_manager.ts).
 async function refreshProject(): Promise<void> {
@@ -195,6 +213,8 @@ const openProblem = (file: string) =>
 
 async function loadWorkspace(rescan = false, name?: string) {
   const request = ++generation
+  set(mode, '')
+  set(pending, false)
   set(packages, null)
   set(activePackage, null)
   set(configs, [])
@@ -233,77 +253,59 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
   }))
 }
 
-// Nothing to show without a launch.json, and most projects do not have one.
-function LaunchConfigurations() {
-  const list = read(configs)
-  const chosen = read(configuration)
-  if (list.length === 0) return null
-  return (
-    <Stack gap="xs">
-      <Heading>Configuration</Heading>
-      <List label="Launch configurations">
-        {list.map((c) => (
-          <ListItem
-            key={c.name}
-            icon="play"
-            title={c.name}
-            description={[c.program, c.deviceId, c.flutterMode, c.preCommand ? `runs: ${c.preCommand}` : ''].filter(Boolean).join(' · ') || undefined}
-            current={c.name === chosen}
-            onPress={() => void pickConfiguration(c.name)}
-          />
-        ))}
-      </List>
-    </Stack>
-  )
-}
-
-function DebugSessions() {
+function Controls() {
   const current = read(session)
+  const state = read(status)
+  const busy = !!current || read(pending)
+  const canReload = state === 'running' && current?.mode === 'debug'
+  const configsList = read(configs)
+  const config = configsList.find((c) => c.name === read(configuration))
+  const runMode = current?.mode || read(mode) || config?.flutterMode || 'debug'
+  const target = config?.deviceId ?? read(selected)
+  const list = read(devices)
+  const choices = list.map((d) => ({ value: d.id, label: d.name }))
+  if (target && !list.some((d) => d.id === target)) choices.unshift({ value: target, label: `${target} · unavailable` })
+  const logs = read(logLines)
+  const message = read(result)
+  const error = read(runError) || (message?.tone === 'danger' ? message.text : '')
   return (
-    <Stack gap="xs">
-      <Heading>Debug Sessions</Heading>
-      {current ? (
-        <>
-          <List label="Debug sessions">
-            <ListItem icon="bug" title={current.title} description={current.device ?? undefined} current />
-          </List>
-          <Row gap="xs">
-            <IconButton icon="zap" label="Hot Reload" onPress={() => void act('hotReload')} />
-            <IconButton icon="refresh" label="Hot Restart" onPress={() => void act('hotRestart')} />
-            <IconButton icon="stop" label="Stop" onPress={() => void act('stop')} />
-          </Row>
-        </>
-      ) : (
-        <Text muted>No debug sessions</Text>
-      )}
+    <Stack gap="sm">
+      <Row justify="between" align="center">
+        <Heading>Flutter</Heading>
+        <Badge tone={error ? 'danger' : state === 'running' ? 'success' : current ? 'warning' : 'neutral'}>{error ? 'Error' : state.charAt(0).toUpperCase() + state.slice(1)}</Badge>
+        <IconButton icon="refresh" tooltip="Refresh devices and configurations" label="Refresh" disabled={busy} onPress={() => void loadWorkspace(true)} />
+      </Row>
+      <Row gap="xs" wrap>
+        <Button size="sm" icon="play" disabled={busy} onPress={() => void act(runMode === 'profile' ? 'runProfile' : runMode === 'release' ? 'runRelease' : read(mode) ? 'runDebug' : 'run')}>Run</Button>
+        <Button size="sm" variant="outline" icon="zap" disabled={!canReload} onPress={() => void act('hotReload')}>Reload</Button>
+        <Button size="sm" variant="outline" icon="refresh" disabled={!canReload} onPress={() => void act('hotRestart')}>Restart</Button>
+        <IconButton size="sm" tone="danger" icon="stop" label="Stop" tooltip="Stop" disabled={!current || state === 'stopping'} onPress={() => void act('stop')} />
+      </Row>
+      {current ? <Text muted truncate>{[current.device, current.mode, read(progress)].filter(Boolean).join(' · ')}</Text> : null}
+      {error ? <Text tone="danger">{error.split('\n')[0].slice(0, 180)}</Text> : message ? <Text muted size="xs" truncate>{message.text}</Text> : null}
+      {error.length > 180 || error.includes('\n') ? <Collapsible title="Error details"><Text size="xs">{error}</Text></Collapsible> : null}
+      {logs.length ? <Collapsible title="Run output"><Text size="xs">{logs.join('\n').slice(-10000)}</Text></Collapsible> : null}
+      <Select label="Configuration" value={config?.name ?? '__default__'} disabled={busy || !configsList.length}
+        options={[{ value: '__default__', label: 'Default' }, ...configsList.map((c) => ({ value: c.name, label: c.name }))]}
+        onChange={(v) => { set(mode, ''); void selecting(() => pickConfiguration(v === '__default__' ? '' : v)) }} />
+      {config?.preCommand ? <Text tone="warning" size="xs">{`Before run: ${config.preCommand}`}</Text> : null}
+      <Select label="Device" value={target ?? ''} disabled={busy || !!config?.deviceId || !choices.length} placeholder="Select device"
+        options={choices.length ? choices : [{ value: 'none', label: 'No device', disabled: true }]} onChange={(v) => void selecting(() => pick(v))} />
+      <Select label="Mode" value={runMode} disabled={busy} options={['debug', 'profile', 'release'].map((v) => ({ value: v, label: v.charAt(0).toUpperCase() + v.slice(1) }))} onChange={(v) => set(mode, v)} />
     </Stack>
   )
 }
 
 function Devices() {
   const list = read(devices)
-  const chosen = read(selected)
   const { platforms } = read(project)
   // As in the Dart-Code device picker: emulators that are not already running, as "Offline Emulators".
   const running = new Set(list.map((d) => d.emulatorId).filter(Boolean))
   const offline = read(emulators).filter((e) => !running.has(e.id))
   return (
     <Stack gap="xs">
-      <Row justify="between">
-        <Heading>Devices</Heading>
-        <IconButton icon="refresh" label="Refresh devices" onPress={() => void refreshDevices()} />
-      </Row>
-      {list.length === 0 ? <Text muted>Connect a device or enable a platform</Text> : null}
-      <List label="Devices">
-        {list.map((d) => (
-          <ListItem
-            key={d.id}
-            icon={DEVICE_ICONS[d.platformType ?? ''] ?? 'terminal'}
-            title={d.name}
-            current={d.id === chosen}
-            onPress={() => void pick(d.id)}
-          />
-        ))}
+      {!offline.length && !platforms.length ? <Text muted>No additional devices</Text> : null}
+      <List label="Platforms">
         {platforms.map((p) => (
           <ListItem key={p} title={`Enable ${p} for this project`} onPress={() => void enablePlatform(p)} />
         ))}
@@ -376,11 +378,8 @@ type Tool = { id: string; title: string; icon: string }
 // Dependencies views. Orca has none of those, so they are grouped here, collapsed, under one heading.
 const TOOL_GROUPS: { title: string; tools: Tool[] }[] = [
   {
-    title: 'Run',
+    title: 'Session',
     tools: [
-      { id: 'run', title: 'Run', icon: 'play' },
-      { id: 'runProfile', title: 'Profile', icon: 'gauge' },
-      { id: 'runRelease', title: 'Release', icon: 'rocket' },
       { id: 'attach', title: 'Attach', icon: 'link' },
       { id: 'rerun', title: 'Rerun', icon: 'refresh' }
     ]
@@ -479,9 +478,8 @@ function Problems() {
 function FlutterTools() {
   return (
     <Stack gap="xs">
-      <Heading>Flutter Tools</Heading>
       {TOOL_GROUPS.map((group) => (
-        <Collapsible key={group.title} title={group.title} defaultOpen={group.title === 'Run'}>
+        <Collapsible key={group.title} title={group.title}>
           <ToolList tools={group.tools} />
         </Collapsible>
       ))}
@@ -511,17 +509,13 @@ export default function Panel() {
   )
   return (
     <Stack gap="md">
-      <Stack gap="xs">
-        <Heading>Flutter for Orca</Heading>
-        <Text muted size="xs">(unofficial) by Tiago Danin</Text>
-      </Stack>
       {roots.length > 1 ? <Select label="Package" value={read(activePackage) ?? ''} options={roots.map((v) => ({ value: v, label: v }))} disabled={!!read(session)} onChange={(v) => void loadWorkspace(false, v)} /> : null}
-      <LaunchConfigurations />
-      <DebugSessions />
-      <Devices />
-      <DevTools />
-      <FlutterTools />
-      {last ? <Text tone={last.tone}>{last.text}</Text> : null}
+      <Controls />
+      <Stack gap="xs">
+        <Collapsible title="Emulators and platforms"><Devices /></Collapsible>
+        <Collapsible title="DevTools"><DevTools /></Collapsible>
+        <FlutterTools />
+      </Stack>
     </Stack>
   )
 }

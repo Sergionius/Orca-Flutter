@@ -100,6 +100,7 @@ export class TabUnavailable extends Error {
 
 // Long-running sessions. All of them accept r, R and q in their terminal.
 const RUN_KINDS = {
+  runDebug: { title: 'Flutter: Run', args: 'run --debug', mode: 'debug' },
   run: { title: 'Flutter: Run', args: 'run', mode: 'debug' },
   runProfile: { title: 'Flutter: Run (Profile)', args: 'run --profile', mode: 'profile' },
   runRelease: { title: 'Flutter: Run (Release)', args: 'run --release', mode: 'release' },
@@ -183,7 +184,7 @@ export function createSession(orca, onChange) {
     configuration,
     state: activeRun()?.state ?? 'idle',
     links: activeRun()?.links ?? {},
-    session: activeRun() ? { title: run.title, device: run.device } : null
+    session: activeRun() ? { title: run.title, device: run.device, mode: run.mode } : null
   })
   const setRun = (next) => {
     run = next
