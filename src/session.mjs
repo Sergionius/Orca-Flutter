@@ -128,12 +128,16 @@ export function createSession(orca, onChange) {
   let device = null // { id, name }
   let run = null // { terminalId, state, links: { devTools?, vmService? } }
 
+  let workspaceId = null
+  const preferences = new Map()
+  const activeRun = () => run?.workspaceId === workspaceId ? run : null
   const snapshot = () => ({
+    workspaceId,
     device,
     configuration,
-    state: run?.state ?? 'idle',
-    links: run?.links ?? {},
-    session: run ? { title: run.title, device: run.device } : null
+    state: activeRun()?.state ?? 'idle',
+    links: activeRun()?.links ?? {},
+    session: activeRun() ? { title: run.title, device: run.device } : null
   })
   const setRun = (next) => {
     run = next
@@ -153,15 +157,37 @@ export function createSession(orca, onChange) {
   async function init() {
     killStale(await orca.storage.get('pids'))
     await orca.storage.set('pids', [])
-    const storedConfiguration = await orca.storage.get('configuration')
-    // A name is only a pick: it is resolved against launch.json on every run, so edits apply.
-    if (typeof storedConfiguration === 'string' && storedConfiguration !== '') configuration = storedConfiguration
-    const stored = await orca.storage.get('device')
-    // Storage is shared with the panel, so the stored id is input like any other.
-    if (stored && validDeviceId(stored.id) && typeof stored.name === 'string') {
-      device = { id: stored.id, name: stored.name }
+    // Do not assign legacy global picks (including preLaunchTask) to an arbitrary project.
+    const saved = await orca.storage.get('workspacePreferences')
+    for (const [id, value] of Object.entries(saved ?? {})) {
+      const d = value?.device
+      preferences.set(id, {
+        device: d && validDeviceId(d.id) && typeof d.name === 'string' ? { id: d.id, name: d.name } : null,
+        configuration: typeof value?.configuration === 'string' ? value.configuration : null
+      })
     }
+    focus((await orca.host.call('workspace.readContext', {}))?.workspaceId ?? null)
+  }
+
+  function focus(id) {
+    if (id === workspaceId) return
+    workspaceId = id
+    device = preferences.get(id)?.device ?? null
+    configuration = preferences.get(id)?.configuration ?? null
     onChange()
+    void syncTooling()
+  }
+
+  async function remember(id, patch) {
+    const value = { ...preferences.get(id), ...patch }
+    preferences.set(id, value)
+    if (workspaceId === id) {
+      device = value.device ?? null
+      configuration = value.configuration ?? null
+      onChange()
+      void syncTooling()
+    }
+    await orca.storage.set('workspacePreferences', Object.fromEntries(preferences))
   }
 
   async function runCommand({ tool, title, args, enter }) {
@@ -171,8 +197,8 @@ export function createSession(orca, onChange) {
     return text
   }
 
-  async function devices() {
-    const ws = await focusedWorkspace(orca)
+  async function devices(workspace) {
+    const ws = workspace ?? await focusedWorkspace(orca)
     const { stdout } = await runHere(`${ws.flutter} devices --machine`, ws)
     return parseDevices(stdout)
   }
@@ -195,38 +221,41 @@ export function createSession(orca, onChange) {
   }
 
   async function configurations() {
-    return { configurations: launchList(await focusedWorkspace(orca)), selected: configuration }
+    const ws = await focusedWorkspace(orca)
+    const configurations = launchList(ws)
+    const selected = preferences.get(ws.id)?.configuration
+    return { workspaceId: ws.id, configurations, selected: configurations.some((c) => c.name === selected) ? selected : null }
   }
 
-  async function selectConfiguration(name) {
-    const found = launchList(await focusedWorkspace(orca)).find((c) => c.name === name)
+  async function selectConfiguration(name, expectedId) {
+    const ws = await focusedWorkspace(orca)
+    if (expectedId && expectedId !== ws.id) throw new Error('Workspace changed. Select the configuration again.')
+    const found = launchList(ws).find((c) => c.name === name)
     if (!found) throw new Error(`Launch configuration not found: ${name}`)
-    configuration = found.name
-    await orca.storage.set('configuration', configuration)
-    onChange()
+    await remember(ws.id, { configuration: found.name })
     // The task command comes from the repository and runs in the terminal, so show it at selection time.
-    return `Configuration: ${configuration}${found.preCommand ? ` (runs \`${found.preCommand}\` before flutter run)` : ''}`
+    return `Configuration: ${found.name}${found.preCommand ? ` (runs \`${found.preCommand}\` before flutter run)` : ''}`
   }
 
-  async function choose(next) {
-    device = { id: next.id, name: next.name }
-    await orca.storage.set('device', device)
-    onChange()
-    void syncTooling()
-    return `Device: ${device.name}`
+  async function choose(ws, next) {
+    await remember(ws.id, { device: { id: next.id, name: next.name } })
+    return `Device: ${next.name}`
   }
 
-  async function selectDevice(id) {
-    const found = (await devices()).find((d) => d.id === id)
+  async function selectDevice(id, expectedId) {
+    const ws = await focusedWorkspace(orca)
+    if (expectedId && expectedId !== ws.id) throw new Error('Workspace changed. Select the device again.')
+    const found = (await devices(ws)).find((d) => d.id === id)
     if (!found) throw new Error(`Device not found: ${id}`)
-    return choose(found)
+    return choose(ws, found)
   }
 
   async function nextDevice() {
-    const list = await devices()
+    const ws = await focusedWorkspace(orca)
+    const list = await devices(ws)
     if (list.length === 0) throw new Error('No devices found. Start an emulator or connect a device.')
-    const at = list.findIndex((d) => d.id === device?.id)
-    return choose(list[(at + 1) % list.length])
+    const at = list.findIndex((d) => d.id === preferences.get(ws.id)?.device?.id)
+    return choose(ws, list[(at + 1) % list.length])
   }
 
   async function emulators() {
@@ -275,6 +304,7 @@ export function createSession(orca, onChange) {
         setRun(null)
       }
     }
+    const { configuration, device } = preferences.get(ws.id) ?? {}
     const chosen = configuration ? launchList(ws).find((c) => c.name === configuration) : null
     if (configuration && !chosen) orca.log(`Launch configuration not found: ${configuration}`)
     const text = runCommandText(`${ws.flutter} ${kind.args}`, chosen?.args ?? [], chosen?.preCommand ?? null, device?.id)
@@ -377,7 +407,7 @@ export function createSession(orca, onChange) {
 
   // The Editor service DevTools pages (editor sidebar, property editor) call, as in Dart-Code tooling_daemon.ts.
   const debugSessions = () =>
-    run
+    activeRun()
       ? [
           {
             id: 'flutter-run',
@@ -420,7 +450,7 @@ export function createSession(orca, onChange) {
       // shortcut: Orca gives plugins no cursor events, so there is no active location for the property editor.
       client.registerService('Editor', 'getActiveLocation', () => ({ type: 'ActiveLocation', selections: [] })),
       client.registerService('Editor', 'selectDevice', async ({ deviceId }) => {
-        if (typeof deviceId === 'string') await selectDevice(deviceId)
+        if (typeof deviceId === 'string') await selectDevice(deviceId, ws.id)
         return ok
       }),
       client.registerService('Editor', 'enablePlatformType', async ({ platformType }) => {
@@ -467,7 +497,7 @@ export function createSession(orca, onChange) {
         t.stop()
         throw error
       }
-      return { ...t, root: ws.path }
+      return { ...t, root: ws.path, workspaceId: ws.id }
     })().catch((error) => {
       tooling = null
       throw error
@@ -484,6 +514,7 @@ export function createSession(orca, onChange) {
     } catch {
       return
     }
+    if (t.workspaceId !== workspaceId) return
     const state = JSON.stringify({ d: device?.id, s: debugSessions() })
     if (state === announced) return
     const before = announced ? JSON.parse(announced) : { s: [] }
@@ -513,7 +544,7 @@ export function createSession(orca, onChange) {
   async function openDevToolsPage({ page = 'inspector', debugSessionId, requiresDebugSession } = {}) {
     if (typeof page !== 'string' || !/^[A-Za-z0-9_-]+$/.test(page)) throw new Error(`Invalid DevTools page: ${String(page)}`)
     const t = await ensureTooling()
-    const vm = STATIC_PAGES.includes(page) || !run?.links.vmService ? undefined : (vmWsUrl(run.links.vmService) ?? undefined)
+    const vm = STATIC_PAGES.includes(page) || !activeRun()?.links.vmService || t.workspaceId !== workspaceId ? undefined : (vmWsUrl(run.links.vmService) ?? undefined)
     if (requiresDebugSession && !vm) throw new Error('Run the app first')
     void debugSessionId
     await openOrcaTab(pageUrl(t.baseUrl, page, { vmServiceUri: vm }), { worktree: t.root, title: pageTitle(page) })
@@ -569,7 +600,7 @@ export function createSession(orca, onChange) {
   // Flutter service extensions (repaint rainbow, slow animations...) have no key in `flutter run`, so they go
   // through the VM service like Dart-Code does.
   async function vm(name) {
-    const uri = run?.links.vmService
+    const uri = activeRun()?.links.vmService
     if (!uri) throw new Error('Nothing is running. Run the app first.')
     if (name === 'cancelInspectWidget') {
       await cancelInspect(uri)
@@ -592,7 +623,7 @@ export function createSession(orca, onChange) {
   }
 
   async function copyUri(what) {
-    const value = what === 'dtd' ? (await ensureTooling()).dtd.uri : run?.links.vmService
+    const value = what === 'dtd' ? (await ensureTooling()).dtd.uri : activeRun()?.links.vmService
     if (!value) throw new Error(what === 'dtd' ? 'No DTD' : 'No VM service. Run the app first.')
     const tool = { darwin: ['pbcopy', []], win32: ['clip', []] }[process.platform] ?? ['xclip', ['-selection', 'clipboard']]
     await new Promise((resolve, reject) => {
@@ -699,6 +730,7 @@ export function createSession(orca, onChange) {
 
   return {
     init,
+    focus,
     snapshot,
     runCommand,
     devices,

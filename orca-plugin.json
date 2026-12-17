@@ -41,6 +41,7 @@
     }
   ],
   "contributes": {
+    "events": [{ "on": "workspace.changed" }],
     "panels": [
       {
         "id": "flutter",

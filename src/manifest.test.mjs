@@ -14,6 +14,7 @@ async function load() {
   const hooks = []
   const orca = {
     log() {},
+    events: { on: (name) => assert.equal(name, 'workspace.changed') },
     commands: { register: (id) => commands.push(id) },
     panels: { handle: (name) => panels.push(name), post() {} },
     hooks: { on: (event) => hooks.push(event) },

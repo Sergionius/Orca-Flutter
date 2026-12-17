@@ -18,7 +18,9 @@ function fixture() {
     'terminal.read': () => ({ lines: ['Flutter run key commands.'] })
   }
   const orca = { host: { call: async (method, params) => host[method](params) }, settings: { get: async () => 'path' } }
-  return { session: createSession(orca, () => {}), host, created }
+  const session = createSession(orca, () => {})
+  session.focus('A')
+  return { session, host, created }
 }
 
 const unavailable = () => { throw new Error('host busy') }

@@ -13,6 +13,7 @@ import {
   Stack,
   Text,
   plugin,
+  on,
   read,
   set
 } from 'orca'
@@ -20,6 +21,7 @@ import {
 type Device = { id: string; name: string; platform: string; platformType?: string | null; emulatorId?: string | null }
 type Emulator = { id: string; name: string; platform: string; platformType?: string | null }
 type Snapshot = {
+  workspaceId: string | null
   device: { id: string; name: string } | null
   configuration: string | null
   state: string
@@ -45,6 +47,8 @@ const DEVTOOLS_PAGES: { id: string; title: string; icon: string; needsSession?: 
 
 const DEVICE_ICONS: Record<string, string> = { android: 'rocket', ios: 'rocket', web: 'globe' }
 
+let workspaceId: string | null = null
+let generation = 0
 const devices = atom<Device[]>([])
 const emulators = atom<Emulator[]>([])
 const selected = atom<string | null>(null)
@@ -60,17 +64,19 @@ function fail(error: unknown): void {
 }
 
 function apply(snapshot: Snapshot): void {
+  if (snapshot.workspaceId !== workspaceId) return
   set(selected, snapshot.device?.id ?? null)
   set(configuration, snapshot.configuration ?? null)
   set(session, snapshot.session ?? null)
 }
 
 async function guarded(work: () => Promise<string | void>): Promise<void> {
+  const request = generation
   try {
     const message = await work()
-    set(result, message ? { tone: 'success', text: message } : null)
+    if (request === generation) set(result, message ? { tone: 'success', text: message } : null)
   } catch (error) {
-    fail(error)
+    if (request === generation) fail(error)
   }
 }
 
@@ -79,55 +85,63 @@ const act = (id: string) => guarded(async () => (await plugin.request('flutter.d
 
 // Platform types of the devices and emulators decide which "Enable <platform>" rows show (Dart-Code device_manager.ts).
 async function refreshProject(): Promise<void> {
+  const request = generation
   try {
     const types = [...read(devices).map((d) => d.platformType), ...read(emulators).map((e) => e.platformType)].filter(Boolean)
-    set(project, await plugin.request('flutter.project', { platformTypes: types }, { timeoutMs: 30000 }))
+    const data = await plugin.request('flutter.project', { platformTypes: types }, { timeoutMs: 30000 })
+    if (request === generation) set(project, data)
   } catch (error) {
-    fail(error)
+    if (request === generation) fail(error)
   }
 }
 
 async function refreshDevices(): Promise<void> {
+  const request = generation
   try {
     const { devices: list, ...snapshot } = await plugin.request('flutter.devices', {}, { timeoutMs: 60000 })
+    if (request !== generation) return
     set(devices, list)
     apply(snapshot)
     void refreshProject()
   } catch (error) {
-    fail(error)
+    if (request === generation) fail(error)
   }
 }
 
 async function refreshEmulators(): Promise<void> {
+  const request = generation
   try {
     const { emulators: list } = await plugin.request('flutter.emulators', {}, { timeoutMs: 60000 })
+    if (request !== generation) return
     set(emulators, list as Emulator[])
     void refreshProject()
   } catch (error) {
-    fail(error)
+    if (request === generation) fail(error)
   }
 }
 
 // The Dart and Flutter entries of .vscode/launch.json, as the Dart-Code extension lists them.
 async function refreshConfigurations(): Promise<void> {
+  const request = generation
   try {
     const found = await plugin.request('flutter.launchConfigurations', {}, { timeoutMs: 30000 })
+    if (request !== generation || found.workspaceId !== workspaceId) return
     set(configs, found.configurations)
     set(configuration, found.selected ?? null)
   } catch (error) {
-    fail(error)
+    if (request === generation) fail(error)
   }
 }
 
 const pickConfiguration = (name: string) =>
   guarded(async () => {
-    const message = (await plugin.request('flutter.selectConfiguration', { name }, { timeoutMs: 30000 })).message
+    const message = (await plugin.request('flutter.selectConfiguration', { name, workspaceId }, { timeoutMs: 30000 })).message
     void refreshConfigurations()
     return message
   })
 
 const pick = (id: string) =>
-  guarded(async () => (await plugin.request('flutter.selectDevice', { id }, { timeoutMs: 60000 })).message)
+  guarded(async () => (await plugin.request('flutter.selectDevice', { id, workspaceId }, { timeoutMs: 60000 })).message)
 
 // Starts the emulator or simulator, then looks for the new device while it boots.
 const launchEmulator = (id: string) =>
@@ -158,9 +172,25 @@ const openProblem = (file: string) =>
 /** Runs once before the first render; what it pushes to `subscriptions` ends with the panel. */
 export function setup(ctx: { subscriptions: unknown[] }): void {
   ctx.subscriptions.push(plugin.on('flutter.state', apply))
-  void refreshConfigurations()
-  void refreshDevices()
-  void refreshEmulators()
+  ctx.subscriptions.push(on('workspace.changed', ({ context }) => {
+    const id = context?.workspaceId ?? null
+    if (id === workspaceId) return
+    workspaceId = id
+    generation++
+    set(result, null)
+    set(problems, null)
+    set(configs, [])
+    set(configuration, null)
+    set(project, { platforms: [], extensions: [] })
+    set(devices, [])
+    set(emulators, [])
+    set(selected, null)
+    set(session, null)
+    if (!id) return
+    void refreshConfigurations()
+    void refreshDevices()
+    void refreshEmulators()
+  }))
 }
 
 // Nothing to show without a launch.json, and most projects do not have one.
