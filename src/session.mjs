@@ -178,8 +178,7 @@ export function createSession(orca, onChange) {
   }
 
   // The Dart and Flutter entries of the workspace's .vscode/launch.json, with their preLaunchTask command.
-  async function launchList() {
-    const ws = await focusedWorkspace(orca)
+  function launchList(ws) {
     if (!ws.path) return []
     const read = (file) => {
       try {
@@ -196,11 +195,11 @@ export function createSession(orca, onChange) {
   }
 
   async function configurations() {
-    return { configurations: await launchList(), selected: configuration }
+    return { configurations: launchList(await focusedWorkspace(orca)), selected: configuration }
   }
 
   async function selectConfiguration(name) {
-    const found = (await launchList()).find((c) => c.name === name)
+    const found = launchList(await focusedWorkspace(orca)).find((c) => c.name === name)
     if (!found) throw new Error(`Launch configuration not found: ${name}`)
     configuration = found.name
     await orca.storage.set('configuration', configuration)
@@ -264,9 +263,10 @@ export function createSession(orca, onChange) {
 
   async function launch(kindId) {
     const kind = RUN_KINDS[kindId]
-    lastKind = kindId
+    const ws = await focusedWorkspace(orca)
     if (run) {
       const current = run
+      if (current.workspaceId !== ws.id) throw new Error('Flutter is running in another workspace. Stop it there first.')
       try {
         await orca.host.call('terminal.focus', { terminalId: current.terminalId })
         return 'Already running: showing its terminal'
@@ -275,11 +275,11 @@ export function createSession(orca, onChange) {
         setRun(null)
       }
     }
-    const ws = await focusedWorkspace(orca)
-    const chosen = configuration ? (await launchList()).find((c) => c.name === configuration) : null
+    const chosen = configuration ? launchList(ws).find((c) => c.name === configuration) : null
     if (configuration && !chosen) orca.log(`Launch configuration not found: ${configuration}`)
     const text = runCommandText(`${ws.flutter} ${kind.args}`, chosen?.args ?? [], chosen?.preCommand ?? null, device?.id)
     const { terminalId } = await orca.host.call('terminal.create', { workspaceId: ws.id, title: kind.title, command: text })
+    lastKind = kindId
     // Record ownership before focus: a focus failure must not orphan a running command.
     setRun({ terminalId, workspaceId: ws.id, state: 'starting', links: {}, title: kind.title.replace('Flutter: ', ''), device: device?.name ?? null, mode: kind.mode, root: ws.path })
     await orca.host.call('terminal.focus', { terminalId })
@@ -288,10 +288,23 @@ export function createSession(orca, onChange) {
 
   // Flutter reads single keys from its terminal (r reload, R restart, q quit, p debug paint, v DevTools...).
   async function sendKey(text, state) {
-    if (!run) throw new Error('Nothing is running. Run the app first.')
-    await orca.host.call('terminal.sendText', { terminalId: run.terminalId, text, enter: false })
-    if (state) setRun({ ...run, state })
+    const current = run
+    if (!current) throw new Error('Nothing is running. Run the app first.')
+    const ctx = await orca.host.call('workspace.readContext', {})
+    if (ctx?.workspaceId !== current.workspaceId) throw new Error('Switch to the workspace running Flutter first.')
+    if (run?.terminalId !== current.terminalId) throw new Error('The Flutter session changed. Try again.')
+    await orca.host.call('terminal.sendText', { terminalId: current.terminalId, text, enter: false })
+    if (state && run?.terminalId === current.terminalId) setRun({ ...run, state })
     return `Sent "${text}" to flutter run`
+  }
+
+  // Bind the delayed save to the original debug terminal, not whichever run exists 700 ms later.
+  function reloadForSave({ workspaceId, path }) {
+    if (!run?.root || run.workspaceId !== workspaceId || run.mode !== 'debug' || !isInside(run.root, path)) return null
+    const { terminalId } = run
+    return async () => {
+      if (run?.terminalId === terminalId && run.state === 'running') await sendKey('r', 'reloading')
+    }
   }
 
   // `dart analyze` exits non-zero when it finds problems, but the report is still on stdout.
@@ -697,6 +710,7 @@ export function createSession(orca, onChange) {
     launchEmulator,
     startRun,
     sendKey,
+    reloadForSave,
     analyze,
     openFile,
     project,

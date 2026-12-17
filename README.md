@@ -8,7 +8,7 @@ Status: early. The pure logic is tested against the real `flutter` and `dart` CL
 
 | Area | Features |
 | --- | --- |
-| Run | `flutter run`, profile, release and attach on the selected device, and Rerun. One run per plugin; Run focuses the existing terminal. Appends the args of the selected `.vscode/launch.json` entry and runs its `preLaunchTask` first. |
+| Run | `flutter run`, profile, release and attach on the selected device, and Rerun. One run per plugin; Run focuses the existing terminal in the same workspace. Switch back to the original workspace to control or stop its run before starting another. Reload on save only targets Dart files inside the running debug workspace. Appends the args of the selected `.vscode/launch.json` entry and runs its `preLaunchTask` first. |
 | Hot reload | Reload, restart and stop from the palette, shortcuts or panel. Optional reload on save. |
 | Debug tools | Widget inspector (and cancel), debug paint, repaint rainbow, slow animations, debug banner, baselines, performance overlay, platform, brightness, screenshot, widget and render tree dumps. The ones without a `flutter run` key go through the VM service, like Dart-Code. |
 | Flutter sidebar | `Flutter: Open Sidebar` opens the same sidebar the VS Code extension shows (Debug Sessions, Devices, DevTools, DevTools Extensions) in a browser tab inside Orca, split to the right. DevTools draws it; the plugin provides the `Editor` service in the Dart Tooling Daemon (devices, debug sessions, select device, enable platform, hot reload and restart, open DevTools page, navigate to code). |

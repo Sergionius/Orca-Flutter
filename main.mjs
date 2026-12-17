@@ -114,17 +114,18 @@ export default async function activate(orca) {
   let reloadTimer
   orca.hooks.on('editor.save.before', async (event, next) => {
     if (!event.path.endsWith('.dart')) return
+    const reload = session.reloadForSave(event)
     let result
     if ((await orca.settings.get('formatOnSave')) === true) {
       const dir = dirname(event.path)
       const formatted = await formatDart(dartCommand(dir, await sdkMode(orca)), event.text, dir)
       if (formatted !== null && formatted !== event.text) result = next({ ...event, text: formatted })
     }
-    if ((await orca.settings.get('hotReloadOnSave')) !== false) {
+    if (reload && (await orca.settings.get('hotReloadOnSave')) !== false) {
       clearTimeout(reloadTimer)
       // Wait for the write to land; nothing happens when no run is active.
       reloadTimer = setTimeout(() => {
-        if (session.snapshot().state !== 'idle') session.sendKey('r', 'reloading').catch((e) => orca.log(String(e?.message ?? e)))
+        reload().catch((e) => orca.log(String(e?.message ?? e)))
       }, 700)
     }
     return result

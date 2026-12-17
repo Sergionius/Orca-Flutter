@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
 import test from 'node:test'
 import { createSession } from './session.mjs'
 
@@ -67,6 +68,36 @@ test('only a complete list confirming closure ends a run on read failure', async
   host['terminal.list'] = () => ({ terminals: [], truncated: false })
   await session.tick()
   assert.equal(session.snapshot().state, 'idle')
+})
+
+test('another workspace cannot focus the old run or send reload, restart or stop', async () => {
+  const { session, host } = fixture()
+  await session.startRun()
+  host['workspace.readContext'] = () => ({ workspaceId: 'B' })
+  await assert.rejects(session.startRun(), /another workspace/)
+  for (const key of ['r', 'R', 'q']) await assert.rejects(session.sendKey(key), /Switch to the workspace/)
+})
+
+test('reload on save checks workspace, file root, debug mode and the original terminal', async () => {
+  const { session, host } = fixture()
+  const sent = []
+  host['terminal.sendText'] = (params) => sent.push(params)
+  const save = { workspaceId: 'A', path: resolve('lib/main.dart') }
+  await session.startRun()
+  await session.tick()
+  assert.equal(session.reloadForSave({ ...save, workspaceId: 'B' }), null)
+  assert.equal(session.reloadForSave({ ...save, path: resolve('../other/main.dart') }), null)
+  const reload = session.reloadForSave(save)
+  await reload()
+  assert.deepEqual(sent, [{ terminalId: '1', text: 'r', enter: false }])
+  host['terminal.read'] = () => ({ lines: ['Application finished.'] })
+  await session.tick()
+  await session.startRun('runProfile')
+  host['terminal.read'] = () => ({ lines: ['Flutter run key commands.'] })
+  await session.tick()
+  assert.equal(session.reloadForSave(save), null)
+  await reload()
+  assert.equal(sent.length, 1)
 })
 
 test('an old terminal read cannot end the next run', async () => {
