@@ -1,4 +1,5 @@
 import { dirname } from 'node:path'
+import { serveAgent } from './src/agent.mjs'
 import { formatDart } from './src/format.mjs'
 import { dartCommand } from './src/sdk.mjs'
 import { createSession, sdkMode, TabUnavailable } from './src/session.mjs'
@@ -45,7 +46,14 @@ const STATES = {
 }
 
 export default async function activate(orca) {
-  const session = createSession(orca, changed)
+  const session = createSession(orca, changed, undefined, async (run) => {
+    try {
+      if (await orca.settings.get('agentBridge') === false || run.done) return
+      await serveAgent(run)
+    } catch (error) {
+      orca.log(`Agent bridge: ${error.message}`)
+    }
+  })
   const statusItems = new Map()
 
   function changed() {

@@ -334,6 +334,13 @@
     ],
     "settings": [
       {
+        "key": "agentBridge",
+        "title": "Local Flutter agent bridge",
+        "description": "Allow local clients running as your user to read status and recent logs and request reload or restart. Applies on next launch.",
+        "type": "boolean",
+        "default": true
+      },
+      {
         "key": "hotReloadOnSave",
         "title": "Hot reload on save",
         "description": "Requests a confirmed hot reload in the matching debug workspace after an explicit Dart file save. Autosave does not trigger it.",

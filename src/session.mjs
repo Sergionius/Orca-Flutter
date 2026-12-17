@@ -139,7 +139,7 @@ function runHere(command, ws, { timeout = 60_000 } = {}) {
 }
 
 // Inactive workspaces keep their own Flutter process. Only the focused one updates the panel.
-export function createSession(orca, onChange, spawnFlutter = spawn) {
+export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = null) {
   let device = null
   const runs = new Map()
   const lastKind = new Map()
@@ -376,6 +376,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn) {
     run.start()
     onChange()
     if (run.done) throw new Error(run.error)
+    if (onLaunch) await onLaunch(run)
   }
 
   async function control(action, id = workspaceId) {
