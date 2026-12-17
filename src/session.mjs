@@ -22,6 +22,7 @@ import { configuredDevice, launchConfigurations as parseLaunchConfigurations, sh
 import { FlutterMachine } from './machine.mjs'
 import { refreshMode } from './agent.mjs'
 import { launchPlan } from './launch-plan.mjs'
+import { buildPlan, LocalBuild } from './build.mjs'
 import { flutterProjects } from './projects.mjs'
 
 const execAsync = promisify(exec)
@@ -143,6 +144,8 @@ function runHere(command, ws, { timeout = 60_000 } = {}) {
 export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = null) {
   let device = null
   const runs = new Map()
+  const builds = new Map()
+  const building = (id) => ['building', 'cancelling'].includes(builds.get(id)?.state)
   const lastKind = new Map()
   const launching = new Set()
 
@@ -171,7 +174,8 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
 
   async function selectPackage(name, id) {
     if (id !== workspaceId || !projects.includes(name)) throw new Error('Select a package in the current workspace.')
-    if (activeRun()) throw new Error('Stop Flutter before switching packages.')
+    if (activeRun() || building(id)) throw new Error('Stop Flutter or the build before switching packages.')
+    builds.delete(id)
     await remember(id, { packageName: name, configuration: null })
     return snapshot()
   }
@@ -184,6 +188,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     const output = runs.get(workspaceId)
     return {
       workspaceId, projects, packageName: packageName() ?? null, device, configuration,
+      build: builds.get(workspaceId)?.snapshot() ?? null,
       state: run?.state ?? 'idle', progress: run?.progress ?? '', error: output?.error ?? '',
       logs: output?.logs.slice(-25).map((line) => line.slice(0, 400)) ?? [],
       session: run ? { title: run.title, device: run.device, mode: run.mode, canReload: run.supportsRestart !== false } : null
@@ -340,9 +345,34 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     return runCommand({ tool: 'flutter', title: 'Flutter: Launch Emulator', args: `emulators --launch ${id}` })
   }
 
+  async function startBuild(input) {
+    const ws = await focusedWorkspace()
+    const name = preferences.get(ws.id)?.configuration ?? null
+    if (!ws.path || !packageName() || ws.id !== input.workspaceId || packageName() !== input.packageName || name !== input.configuration) {
+      throw new Error('Project or configuration changed. Refresh and try again.')
+    }
+    if (building(ws.id) || launching.has(ws.id) || activeRun(ws.id)) throw new Error('Stop the current run or build first.')
+    const config = name ? launchList(ws).find((c) => c.name === name) : { args: [] }
+    if (!config) throw new Error('Select an existing launch configuration.')
+    const plan = buildPlan(ws, config, input.target, input.mode)
+    const job = new LocalBuild(plan, () => {
+      if (workspaceId === ws.id && builds.get(ws.id) === job) onChange()
+    }, spawnFlutter)
+    builds.set(ws.id, job)
+    job.start()
+    return job.snapshot()
+  }
+
+  function cancelBuild(id) {
+    if (!id || id !== workspaceId || !building(id)) throw new Error('No active build in this workspace.')
+    builds.get(id).cancel()
+    return builds.get(id).snapshot()
+  }
+
   async function startRun(kindId = 'run') {
     const id = workspaceId
     if (!id) throw new Error('Focus a Flutter workspace first.')
+    if (building(id)) throw new Error('Wait for the local build to finish.')
     if (launching.has(id) || activeRun(id)) throw new Error('Flutter is already active in this workspace.')
     launching.add(id)
     try {
@@ -783,6 +813,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
   }
 
   function dispose() {
+    for (const build of builds.values()) build.cancel()
     for (const run of runs.values()) if (!run.done) run.signal('SIGTERM')
     if (preview) killTree(preview.child.pid)
     tooling?.then((t) => t.stop()).catch(() => {})
@@ -803,6 +834,8 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     emulators,
     launchEmulator,
     startRun,
+    startBuild,
+    cancelBuild,
     control,
     reloadForSave,
     analyze,

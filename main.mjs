@@ -123,6 +123,8 @@ export default async function activate(orca) {
     if (!Object.hasOwn(actions, id)) throw new Error(`Unknown Flutter command: ${id}`)
     return panelAction(actions[id])
   })
+  orca.panels.handle('flutter.build', (input) => session.startBuild(input))
+  orca.panels.handle('flutter.cancelBuild', (input) => session.cancelBuild(input?.workspaceId))
   orca.panels.handle('flutter.context', (input) => session.context(input?.rescan === true))
   orca.panels.handle('flutter.selectPackage', ({ name, workspaceId }) => session.selectPackage(name, workspaceId))
   orca.panels.handle('flutter.devices', async () => ({ devices: await session.devices(), ...session.snapshot() }))

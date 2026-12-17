@@ -51,9 +51,38 @@ Settings, under the plugin in Orca's Settings:
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `hotReloadOnSave` | on | Reloads the matching debug app after an explicit save of a Dart file within its root. Autosave does not trigger it. |
+| `agentBridge` | on | Exposes a private Unix socket for your local account while a package runs. Re-launch after changing this setting. |
+| `agentRefresh` | on | Handles Flutter Agent Refresh v1 requests during managed debug sessions. Requires `agentBridge`. |
+| `hotReloadOnSave` | on | Reloads or restarts the matching debug app after an explicit save of a Dart file within its root. Autosave does not trigger it. |
 | `formatOnSave` | off | Runs `dart format` on a Dart file before an explicit save. |
 | `sdkMode` | auto | `auto` follows the FVM pin, `fvm` always uses FVM, `flutter` never does. |
+
+## Local agents (macOS and Linux)
+
+Start a debug app in Orca. From a development checkout, put the CLI on PATH once (Node 20+):
+
+```sh
+mkdir -p ~/.local/bin
+ln -s "$PWD/bin/flutter-toolkit.mjs" ~/.local/bin/flutter-toolkit
+```
+
+Run inside the Flutter package or pass `--project /path/to/package`. No VS Code, TCP server, agent account or cloud API is needed. The CLI resolves the nearest `pubspec.yaml` and only contacts that package, even when a different Orca tab is active.
+
+```sh
+flutter-toolkit status --json
+flutter-toolkit logs
+flutter-toolkit reload
+flutter-toolkit restart
+flutter-toolkit refresh lib/widgets/header.dart lib/models/user.dart --json
+```
+
+`refresh` takes an explicit list of changed files relative to the current directory (or `--project`). It skips unrelated files, prefers restart for startup, DI, routing, models, generated code, assets, localization and pubspec changes, and otherwise reloads Dart UI code. It does not inspect arbitrary diffs, run pub get, regenerate code, or rebuild native plugins. Use `restart` explicitly for structural changes and a fresh Run after native changes. Restart resets app state. Exit 0 = success or skipped, 2 = usage, 3 = no session, 6 = failure. `logs` is the recent app output and may contain sensitive application data; do not share it blindly.
+
+The optional [Flutter Agent Refresh](https://github.com/Sergionius/flutter-agent-refresh) client already decides when a Pi, Claude Code or Codex turn is complete and which operation to request. Its default sender writes `.dart_tool/pi_flutter_refresh/request.json`; the plugin checks the request ID, age, package and mode, then replies under `responses` only after a Flutter response. No agent configuration is installed automatically. Use a single responder per project: close the VS Code workspace or turn off its bridge if Orca is managing the session. Sender output may still refer to Dart-Code. Do not schedule an extra CLI refresh in a turn already covered by automatic refresh. Agents without that client can invoke `flutter-toolkit refresh` once after editing. Only the signal directory is watched, not all project files.
+
+## Local build
+
+Stop the current app, select a launch configuration if needed and expand **Local build**. Choose debug or release APK, release Android App Bundle, or release IPA (macOS with Xcode and signing configured). Click **Build** to start, or **Cancel** while running. The panel shows recent output and the standard output directory. This is separate from the Run mode. The configuration supplies cwd, environment, pre-launch task, target, flavor, dart defines, build name and number; debugger and device flags are ignored. Review the project scripts before building. Flutter uses the project's signing settings. A successful local build does not verify store eligibility, upload anything or invoke CDT.
 
 ## Launch configurations
 

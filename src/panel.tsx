@@ -22,7 +22,9 @@ import {
 
 type Device = { id: string; name: string; platform: string; platformType?: string | null; emulatorId?: string | null }
 type Emulator = { id: string; name: string; platform: string; platformType?: string | null }
+type Build = { target: string; mode: string; state: string; logs: string[]; directory: string | null }
 type Snapshot = {
+  build?: Build | null
   workspaceId: string | null
   projects: string[]
   packageName: string | null
@@ -57,6 +59,9 @@ const progress = atom('')
 const runError = atom('')
 const logLines = atom<string[]>([])
 const mode = atom('')
+const build = atom<Build | null>(null)
+const buildKind = atom('apk:debug')
+const building = () => ['building', 'cancelling'].includes(read(build)?.state ?? '')
 const pending = atom(false)
 
 let workspaceId: string | null = null
@@ -85,6 +90,7 @@ function apply(snapshot: Snapshot): void {
   set(selected, snapshot.device?.id ?? null)
   set(configuration, snapshot.configuration ?? null)
   set(session, snapshot.session ?? null)
+  set(build, snapshot.build ?? null)
   set(status, snapshot.state)
   set(progress, snapshot.progress ?? '')
   set(runError, snapshot.error ?? '')
@@ -215,6 +221,8 @@ const openProblem = (file: string) =>
 async function loadWorkspace(rescan = false, name?: string) {
   const request = ++generation
   set(mode, '')
+  set(buildKind, 'apk:debug')
+  set(build, null)
   set(pending, false)
   set(packages, null)
   set(activePackage, null)
@@ -267,7 +275,7 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
 function Controls() {
   const current = read(session)
   const state = read(status)
-  const busy = !!current || read(pending)
+  const busy = !!current || read(pending) || building()
   const canReload = state === 'running' && current?.mode === 'debug' && current.canReload
   const configsList = read(configs)
   const config = configsList.find((c) => c.name === read(configuration))
@@ -306,6 +314,33 @@ function Controls() {
         options={choices.length ? choices : [{ value: 'none', label: 'No device', disabled: true }]} onChange={(v) => void selecting(() => pick(v))} />
       <Select label="Mode" value={runMode} disabled={busy} options={['debug', 'profile', 'release'].map((v) => ({ value: v, label: v.charAt(0).toUpperCase() + v.slice(1) }))} onChange={(v) => set(mode, v)} />
     </Stack>
+  )
+}
+
+function LocalBuild() {
+  const job = read(build)
+  const locked = building() || !!read(session) || read(pending)
+  const [target, buildMode] = read(buildKind).split(':')
+  return (
+    <Collapsible title="Local build" description={job ? `${job.target.toUpperCase()} · ${job.mode} · ${job.state}` : 'APK, AAB, IPA'}>
+      <Stack gap="sm">
+        <Select label="Artifact" disabled={locked} value={read(buildKind)} onChange={(v) => set(buildKind, v)} options={[
+          { value: 'apk:debug', label: 'APK · Debug' }, { value: 'apk:release', label: 'APK · Release' },
+          { value: 'aab:release', label: 'Android App Bundle · Release' }, { value: 'ipa:release', label: 'iOS IPA · Release' }
+        ]} />
+        <Text muted size="xs">{read(session) ? 'Stop the running app to build.' : 'Uses the selected configuration. Local only, no upload.'}</Text>
+        <Row gap="xs">
+          <Button icon="hammer" disabled={locked} onPress={() => void guarded(async () => {
+            await plugin.request('flutter.build', { workspaceId, packageName: read(activePackage), configuration: read(configuration), target, mode: buildMode })
+          })}>Build</Button>
+          {building() ? <Button variant="outline" disabled={job?.state === 'cancelling'} onPress={() => void guarded(async () => {
+            await plugin.request('flutter.cancelBuild', { workspaceId })
+          })}>Cancel</Button> : null}
+        </Row>
+        {job?.directory ? <Text tone="success">{job.directory}</Text> : null}
+        {job?.logs.length ? <Text size="xs" tone={job.state === 'failed' ? 'danger' : 'neutral'}>{job.logs.join('\n').slice(-6500)}</Text> : null}
+      </Stack>
+    </Collapsible>
   )
 }
 
@@ -522,9 +557,10 @@ export default function Panel() {
   )
   return (
     <Stack gap="md">
-      {roots.length > 1 ? <Select label="Package" value={read(activePackage) ?? ''} options={roots.map((v) => ({ value: v, label: v }))} disabled={!!read(session)} onChange={(v) => void loadWorkspace(false, v)} /> : null}
+      {roots.length > 1 ? <Select label="Package" value={read(activePackage) ?? ''} options={roots.map((v) => ({ value: v, label: v }))} disabled={!!read(session) || building()} onChange={(v) => void loadWorkspace(false, v)} /> : null}
       <Controls />
       <Stack gap="xs">
+        <LocalBuild />
         <Collapsible title="Emulators and platforms"><Devices /></Collapsible>
         <Collapsible title="DevTools"><DevTools /></Collapsible>
         <FlutterTools />
