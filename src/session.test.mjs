@@ -76,7 +76,7 @@ test('another workspace cannot focus the old run or send reload, restart or stop
   const { session, host } = fixture()
   await session.startRun()
   host['workspace.readContext'] = () => ({ workspaceId: 'B' })
-  await assert.rejects(session.startRun(), /another workspace/)
+  await assert.rejects(session.startRun(), /Workspace changed/)
   for (const key of ['r', 'R', 'q']) await assert.rejects(session.sendKey(key), /Switch to the workspace/)
 })
 

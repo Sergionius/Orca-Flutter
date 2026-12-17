@@ -4,6 +4,7 @@
 import {
   atom,
   Button,
+  Select,
   shell,
   Collapsible,
   Grid,
@@ -24,6 +25,8 @@ type Device = { id: string; name: string; platform: string; platformType?: strin
 type Emulator = { id: string; name: string; platform: string; platformType?: string | null }
 type Snapshot = {
   workspaceId: string | null
+  projects: string[]
+  packageName: string | null
   device: { id: string; name: string } | null
   configuration: string | null
   state: string
@@ -51,6 +54,8 @@ const DEVICE_ICONS: Record<string, string> = { android: 'rocket', ios: 'rocket',
 
 let workspaceId: string | null = null
 let generation = 0
+const packages = atom<string[] | null>(null)
+const activePackage = atom<string | null>(null)
 const devices = atom<Device[]>([])
 const emulators = atom<Emulator[]>([])
 const selected = atom<string | null>(null)
@@ -67,6 +72,8 @@ function fail(error: unknown): void {
 
 function apply(snapshot: Snapshot): void {
   if (snapshot.workspaceId !== workspaceId) return
+  set(packages, snapshot.projects)
+  set(activePackage, snapshot.packageName)
   set(selected, snapshot.device?.id ?? null)
   set(configuration, snapshot.configuration ?? null)
   set(session, snapshot.session ?? null)
@@ -162,7 +169,10 @@ const pick = (id: string) =>
 const launchEmulator = (id: string) =>
   guarded(async () => {
     const message = (await plugin.request('flutter.launchEmulator', { id })).message
-    if (typeof setTimeout === 'function') for (const seconds of [15, 30, 60]) setTimeout(() => void refreshDevices(), seconds * 1000)
+    const request = generation
+    if (typeof setTimeout === 'function') for (const seconds of [15, 30, 60]) setTimeout(() => {
+      if (request === generation && read(activePackage)) void refreshDevices()
+    }, seconds * 1000)
     return message
   })
 
@@ -183,6 +193,30 @@ const analyze = () =>
 const openProblem = (file: string) =>
   guarded(async () => (await plugin.request('flutter.openFile', { path: file })).message)
 
+async function loadWorkspace(rescan = false, name?: string) {
+  const request = ++generation
+  set(packages, null)
+  set(activePackage, null)
+  set(configs, [])
+  set(project, { platforms: [], extensions: [] })
+  set(problems, null)
+  set(result, null)
+  set(fallback, null)
+  try {
+    const data = name ? await plugin.request('flutter.selectPackage', { name, workspaceId }) : await plugin.request('flutter.context', { rescan })
+    if (request !== generation || data.workspaceId !== workspaceId) return
+    apply(data)
+    if (!data.packageName) return
+    void refreshConfigurations()
+    void refreshDevices()
+    void refreshEmulators()
+  } catch (error) {
+    if (request !== generation) return
+    set(packages, [])
+    fail(error)
+  }
+}
+
 /** Runs once before the first render; what it pushes to `subscriptions` ends with the panel. */
 export function setup(ctx: { subscriptions: unknown[] }): void {
   ctx.subscriptions.push(plugin.on('flutter.state', apply))
@@ -190,21 +224,12 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
     const id = context?.workspaceId ?? null
     if (id === workspaceId) return
     workspaceId = id
-    generation++
-    set(fallback, null)
-    set(result, null)
-    set(problems, null)
-    set(configs, [])
     set(configuration, null)
-    set(project, { platforms: [], extensions: [] })
     set(devices, [])
     set(emulators, [])
     set(selected, null)
     set(session, null)
-    if (!id) return
-    void refreshConfigurations()
-    void refreshDevices()
-    void refreshEmulators()
+    void loadWorkspace()
   }))
 }
 
@@ -476,12 +501,21 @@ function FlutterTools() {
 
 export default function Panel() {
   const last = read(result)
+  const roots = read(packages)
+  if (!roots) return <Text muted>Checking for Flutter projects…</Text>
+  if (!roots.length) return (
+    <Stack gap="sm">
+      <Text muted>{last?.text ?? 'No Flutter project in this workspace.'}</Text>
+      <Button icon="refresh" onPress={() => void loadWorkspace(true)}>Check again</Button>
+    </Stack>
+  )
   return (
     <Stack gap="md">
       <Stack gap="xs">
         <Heading>Flutter for Orca</Heading>
         <Text muted size="xs">(unofficial) by Tiago Danin</Text>
       </Stack>
+      {roots.length > 1 ? <Select label="Package" value={read(activePackage) ?? ''} options={roots.map((v) => ({ value: v, label: v }))} disabled={!!read(session)} onChange={(v) => void loadWorkspace(false, v)} /> : null}
       <LaunchConfigurations />
       <DebugSessions />
       <Devices />

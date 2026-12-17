@@ -22,6 +22,8 @@ import { cancelInspect, toggle as toggleVm, vmWsUrl } from './vm.mjs'
 import { dartCommand, flutterCommand, SDK_MODES } from './sdk.mjs'
 import { launchConfigurations as parseLaunchConfigurations, runCommandText } from './launch.mjs'
 import { launchPlan } from './launch-plan.mjs'
+import { flutterProjects } from './projects.mjs'
+import { shellQuote } from './launch.mjs'
 
 const execAsync = promisify(exec)
 const execFileAsync = promisify(execFile)
@@ -110,7 +112,7 @@ export async function sdkMode(orca) {
   return SDK_MODES.includes(mode) ? mode : 'auto'
 }
 
-async function focusedWorkspace(orca) {
+async function workspaceContext(orca) {
   const ctx = await orca.host.call('workspace.readContext', {})
   if (!ctx?.workspaceId) throw new Error('Focus a workspace first')
   const { workspaces } = await orca.host.call('workspace.list', {})
@@ -145,9 +147,38 @@ export function createSession(orca, onChange) {
 
   let workspaceId = null
   const preferences = new Map()
+  let discovery = null
+  let projects = []
+  const packageName = () => projects.includes(preferences.get(workspaceId)?.packageName) ? preferences.get(workspaceId).packageName : projects[0]
+
+  async function focusedWorkspace() {
+    const ws = await workspaceContext(orca)
+    if (ws.id !== workspaceId) throw new Error('Workspace changed. Try again.')
+    await discovery
+    if (ws.id !== workspaceId) throw new Error('Workspace changed. Try again.')
+    const name = packageName()
+    const path = name && ws.path ? join(ws.path, name) : ws.path
+    return { ...ws, workspaceRoot: ws.path, path, flutter: flutterCommand(path, ws.mode), dart: dartCommand(path, ws.mode) }
+  }
+
+  async function context(rescan = false) {
+    const id = (await orca.host.call('workspace.readContext', {}))?.workspaceId ?? null
+    if (id !== workspaceId || rescan) focus(id, rescan)
+    await discovery
+    return snapshot()
+  }
+
+  async function selectPackage(name, id) {
+    if (id !== workspaceId || !projects.includes(name)) throw new Error('Select a package in the current workspace.')
+    if (activeRun()) throw new Error('Stop Flutter before switching packages.')
+    await remember(id, { packageName: name, configuration: null })
+    return snapshot()
+  }
   const activeRun = () => run?.workspaceId === workspaceId ? run : null
   const snapshot = () => ({
     workspaceId,
+    projects,
+    packageName: packageName() ?? null,
     device,
     configuration,
     state: activeRun()?.state ?? 'idle',
@@ -177,16 +208,31 @@ export function createSession(orca, onChange) {
     for (const [id, value] of Object.entries(saved ?? {})) {
       const d = value?.device
       preferences.set(id, {
+        packageName: typeof value?.packageName === 'string' ? value.packageName : null,
         device: d && validDeviceId(d.id) && typeof d.name === 'string' ? { id: d.id, name: d.name } : null,
         configuration: typeof value?.configuration === 'string' ? value.configuration : null
       })
     }
-    focus((await orca.host.call('workspace.readContext', {}))?.workspaceId ?? null)
+    await context(true)
   }
 
-  function focus(id) {
-    if (id === workspaceId) return
+  function focus(id, force = false) {
+    if (id === workspaceId && !force) return
     workspaceId = id
+    projects = []
+    const scan = async () => {
+      if (!id) return []
+      const { workspaces = [] } = await orca.host.call('workspace.list', {})
+      const ws = workspaces.find((w) => w.id === id)
+      return flutterProjects(ws?.hostId && ws.hostId !== 'local' ? null : ws?.path)
+    }
+    const pending = scan().catch(() => [])
+    discovery = pending
+    void pending.then((found) => {
+      if (pending !== discovery) return
+      projects = found
+      onChange()
+    })
     device = preferences.get(id)?.device ?? null
     configuration = preferences.get(id)?.configuration ?? null
     onChange()
@@ -207,7 +253,8 @@ export function createSession(orca, onChange) {
 
   async function runCommand({ tool, title, args, enter }) {
     const ws = await focusedWorkspace(orca)
-    const text = `${ws[tool]} ${args}`
+    const cd = ws.path && ws.path !== ws.workspaceRoot ? `cd ${shellQuote(ws.path)} && ` : ''
+    const text = `${cd}${ws[tool]} ${args}`
     await openTerminal(orca, ws.id, title, text, { enter: enter !== false })
     return text
   }
@@ -249,6 +296,10 @@ export function createSession(orca, onChange) {
   async function selectConfiguration(name, expectedId) {
     const ws = await focusedWorkspace(orca)
     if (expectedId && expectedId !== ws.id) throw new Error('Workspace changed. Select the configuration again.')
+    if (!name) {
+      await remember(ws.id, { configuration: null })
+      return 'Default configuration'
+    }
     const found = launchList(ws).find((c) => c.name === name)
     if (!found) throw new Error(`Launch configuration not found: ${name}`)
     await remember(ws.id, { configuration: found.name })
@@ -685,7 +736,7 @@ export function createSession(orca, onChange) {
   async function allProjects(task) {
     const ws = await focusedWorkspace(orca)
     if (!ws.path) throw new Error('This needs a local workspace')
-    const projects = projectFolders(ws.path).filter(isFlutterProject)
+    const projects = projectFolders(ws.workspaceRoot).filter(isFlutterProject)
     if (projects.length === 0) throw new Error('No Flutter projects found in this workspace')
     const args = task === 'clean' ? 'clean' : 'pub get'
     const failed = []
@@ -760,6 +811,8 @@ export function createSession(orca, onChange) {
   return {
     init,
     focus,
+    context,
+    selectPackage,
     snapshot,
     runCommand,
     devices,

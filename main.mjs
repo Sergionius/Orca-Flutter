@@ -58,8 +58,9 @@ export default async function activate(orca) {
     const snapshot = session.snapshot()
     const { label, tone } = STATES[snapshot.state]
     const update = (params) => orca.host.call('statusBar.update', params).catch((e) => orca.log(String(e?.message ?? e)))
-    void update({ id: 'device', text: snapshot.device?.name ?? 'No device' })
-    void update({ id: 'state', text: `Flutter: ${label}`, tone })
+    const visible = snapshot.projects.length > 0
+    void update({ id: 'device', visible, text: snapshot.device?.name ?? 'No device' })
+    void update({ id: 'state', visible, text: `Flutter: ${label}`, tone })
     orca.panels.post('flutter.state', snapshot)
   }
 
@@ -107,6 +108,8 @@ export default async function activate(orca) {
     if (!Object.hasOwn(actions, id)) throw new Error(`Unknown Flutter command: ${id}`)
     return panelAction(actions[id])
   })
+  orca.panels.handle('flutter.context', ({ rescan } = {}) => session.context(rescan === true))
+  orca.panels.handle('flutter.selectPackage', ({ name, workspaceId }) => session.selectPackage(name, workspaceId))
   orca.panels.handle('flutter.devices', async () => ({ devices: await session.devices(), ...session.snapshot() }))
   orca.panels.handle('flutter.launchConfigurations', () => session.launchConfigurations())
   orca.panels.handle('flutter.selectConfiguration', async ({ name, workspaceId }) => ({ message: await session.selectConfiguration(name, workspaceId) }))
