@@ -341,6 +341,13 @@
         "default": true
       },
       {
+        "key": "agentRefresh",
+        "title": "Flutter Agent Refresh requests",
+        "description": "Respond to local .dart_tool/pi_flutter_refresh requests from Pi, Claude Code or Codex in managed debug sessions. Disable if VS Code handles this package. Requires the agent bridge.",
+        "type": "boolean",
+        "default": true
+      },
+      {
         "key": "hotReloadOnSave",
         "title": "Hot reload on save",
         "description": "Requests a confirmed hot reload in the matching debug workspace after an explicit Dart file save. Autosave does not trigger it.",

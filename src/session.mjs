@@ -20,6 +20,7 @@ import { callExtension, cancelInspect, toggle as toggleVm, vmWsUrl } from './vm.
 import { dartCommand, flutterCommand, SDK_MODES } from './sdk.mjs'
 import { configuredDevice, launchConfigurations as parseLaunchConfigurations, shellQuote } from './launch.mjs'
 import { FlutterMachine } from './machine.mjs'
+import { refreshMode } from './agent.mjs'
 import { launchPlan } from './launch-plan.mjs'
 import { flutterProjects } from './projects.mjs'
 
@@ -395,9 +396,12 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
   function reloadForSave({ workspaceId: id, path }) {
     const run = activeRun(id)
     if (!run || run.mode !== 'debug' || !isInside(run.root, path)) return null
-    return async () => {
-      if (activeRun(id) === run && run.state === 'running') await run.restart(false, 'save')
+    const refresh = async () => {
+      if (activeRun(id) === run && run.state === 'running') await run.restart(refresh.fullRestart, 'save')
     }
+    refresh.fullRestart = refreshMode(run.root, [path]) === 'restart'
+    refresh.owner = run
+    return refresh
   }
 
   // `dart analyze` exits non-zero when it finds problems, but the report is still on stdout.

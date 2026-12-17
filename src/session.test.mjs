@@ -115,6 +115,7 @@ test('save follows workspace, root and original process; release cannot reload',
   const reload = session.reloadForSave(save)
   const result = reload()
   assert.equal(children[0].sent[0].params.reason, 'save')
+  assert.equal(children[0].sent[0].params.fullRestart, true)
   children[0].reply({ code: 0 })
   await result
   children[0].close()

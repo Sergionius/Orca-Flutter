@@ -1,5 +1,6 @@
 import { dirname } from 'node:path'
 import { serveAgent } from './src/agent.mjs'
+import { watchRefreshRequests } from './src/refresh-bridge.mjs'
 import { formatDart } from './src/format.mjs'
 import { dartCommand } from './src/sdk.mjs'
 import { createSession, sdkMode, TabUnavailable } from './src/session.mjs'
@@ -50,6 +51,9 @@ export default async function activate(orca) {
     try {
       if (await orca.settings.get('agentBridge') === false || run.done) return
       await serveAgent(run)
+      if (run.mode === 'debug' && await orca.settings.get('agentRefresh') !== false && !run.done) {
+        watchRefreshRequests(run, (error) => orca.log(`Agent refresh: ${error.message}`))
+      }
     } catch (error) {
       orca.log(`Agent bridge: ${error.message}`)
     }
@@ -145,11 +149,14 @@ export default async function activate(orca) {
       if (formatted !== null && formatted !== event.text) result = next({ ...event, text: formatted })
     }
     if (reload && (await orca.settings.get('hotReloadOnSave')) !== false) {
-      clearTimeout(reloadTimers.get(event.workspaceId))
-      reloadTimers.set(event.workspaceId, setTimeout(() => {
+      const previous = reloadTimers.get(event.workspaceId)
+      clearTimeout(previous?.timer)
+      if (previous?.reload.owner === reload.owner && previous.reload.fullRestart) reload.fullRestart = true
+      const timer = setTimeout(() => {
         reloadTimers.delete(event.workspaceId)
         reload().catch((e) => orca.log(String(e?.message ?? e)))
-      }, 700))
+      }, 700)
+      reloadTimers.set(event.workspaceId, { timer, reload })
     }
     return result
   })
