@@ -5,8 +5,6 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { formatDart } from './format.mjs'
 import {
-  detectState,
-  extractLinks,
   isInside,
   parseAnalyze,
   parseDevices,
@@ -67,30 +65,6 @@ test('isInside accepts files under the root and refuses everything else', () => 
   assert.ok(!isInside(root, root))
   assert.ok(!isInside(root, join(root, '..', 'secret.txt')))
   assert.ok(!isInside(root, join('/', 'work', 'app2', 'x.dart')))
-})
-
-test('detectState follows the newest meaningful line', () => {
-  assert.equal(detectState(['Launching lib/main.dart on Pixel in debug mode...']), 'starting')
-  assert.equal(detectState(['Launching lib/main.dart', 'Flutter run key commands.']), 'running')
-  assert.equal(detectState(['Flutter run key commands.', 'Performing hot reload...']), 'reloading')
-  assert.equal(detectState(['Performing hot reload...', 'Reloaded 1 of 500 libraries in 300ms.']), 'running')
-  assert.equal(detectState(['Performing hot restart...']), 'restarting')
-  assert.equal(detectState(['Flutter run key commands.', 'Application finished.']), 'idle')
-  assert.equal(detectState(['some app log', 'another log']), null)
-  assert.equal(detectState([]), null)
-})
-
-test('extractLinks finds the DevTools and VM Service URLs', () => {
-  const lines = [
-    'A Dart VM Service on Windows is available at: http://127.0.0.1:5000/abc=/',
-    'The Flutter DevTools debugger and profiler on Windows is available at: http://127.0.0.1:5001?uri=http://127.0.0.1:5000/abc=/',
-    'unrelated'
-  ]
-  assert.deepEqual(extractLinks(lines), {
-    vmService: 'http://127.0.0.1:5000/abc=/',
-    devTools: 'http://127.0.0.1:5001?uri=http://127.0.0.1:5000/abc=/'
-  })
-  assert.deepEqual(extractLinks(['nothing']), {})
 })
 
 const hasDart = (() => {

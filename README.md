@@ -8,9 +8,9 @@ Status: early. The pure logic is tested against the real `flutter` and `dart` CL
 
 | Area | Features |
 | --- | --- |
-| Run | `flutter run`, profile, release and attach on the selected device, and Rerun. One run per plugin; Run focuses the existing terminal in the same workspace. Switch back to the original workspace to control or stop its run before starting another. Reload on save only targets Dart files inside the running debug workspace. Appends the args of the selected `.vscode/launch.json` entry and runs its `preLaunchTask` first. |
-| Hot reload | Reload, restart and stop from the palette, shortcuts or panel. Optional reload on save. |
-| Debug tools | Widget inspector (and cancel), debug paint, repaint rainbow, slow animations, debug banner, baselines, performance overlay, platform, brightness, screenshot, widget and render tree dumps. The ones without a `flutter run` key go through the VM service, like Dart-Code. |
+| Run | One managed `flutter run --machine` or `flutter attach --machine` process per local workspace. Switching workspaces changes the controls without stopping the other apps. Recent output and build progress appear in the panel. |
+| Hot reload | Reload and restart use the running app ID and wait for a successful `app.restart` result. Stop waits for process exit. Optional reload on save. |
+| Debug tools | Widget inspector (and cancel), debug paint, repaint rainbow, slow animations, debug banner, baselines, performance overlay, platform, brightness, screenshot, widget and render tree dumps. Debug toggles use the VM service; screenshots use the Flutter CLI. |
 | Flutter sidebar | `Flutter: Open Sidebar` opens the same sidebar the VS Code extension shows (Debug Sessions, Devices, DevTools, DevTools Extensions) in a browser tab inside Orca, split to the right. DevTools draws it; the plugin provides the `Editor` service in the Dart Tooling Daemon (devices, debug sessions, select device, enable platform, hot reload and restart, open DevTools page, navigate to code). |
 | DevTools | Inspector, Performance, CPU Profiler, Memory, Network, Logging, App Size, Deep Links, DTD Tools and the extensions of your packages (`/<name>_ext`) open in a tab inside Orca, connected to the running app. The plugin starts its own DTD and DevTools server, and registers the app's VM service in DTD. |
 | Widget Preview | `Flutter: Start Widget Preview` runs `flutter widget-preview start --machine --web-server` wired to the same DTD and DevTools server, and opens it in a tab inside Orca. |
@@ -37,7 +37,11 @@ Orca prints the fingerprint on the first call. After a change that adds access, 
 
 ## Use
 
-Select a workspace, then use any of these:
+Select a local Flutter workspace. Choose the package (in a monorepo), configuration, device and mode, then press **Run**. Use **Run output** for recent logs. The managed processes belong to the plugin worker, not a terminal: stop them before reloading the plugin. Sessions are not restored across worker restarts.
+
+The sidebar icon is global. In workspaces without a Flutter SDK dependency the plugin hides the status items and skips device discovery. **Check again** rescans after creating a project. Discovery checks up to 500 directories, four levels deep, skipping hidden, generated and symlinked directories.
+
+Controls:
 
 - The Flutter panel in the right sidebar, with a button for every action.
 - The command palette (`Ctrl+Shift+J`): type `Flutter`.
@@ -47,27 +51,24 @@ Settings, under the plugin in Orca's Settings:
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `hotReloadOnSave` | on | Sends `r` to the running app after an explicit save of a Dart file. Autosave does not trigger it. |
+| `hotReloadOnSave` | on | Reloads the matching debug app after an explicit save of a Dart file within its root. Autosave does not trigger it. |
 | `formatOnSave` | off | Runs `dart format` on a Dart file before an explicit save. |
 | `sdkMode` | auto | `auto` follows the FVM pin, `fvm` always uses FVM, `flutter` never does. |
 
 ## Launch configurations
 
-Orca has no launch contribution point, so Run reads the workspace's `.vscode/launch.json` and
+Run reads the selected package's `.vscode/launch.json` and
 `.vscode/tasks.json`, like Dart-Code:
 
 - The **Configuration** section at the top of the panel lists every `dart`/`flutter` entry. Click one to
   select it. Device and configuration choices are stored per workspace and resolved again on each run.
 - Run, Profile, Release and Attach append that entry's `args` (`--flavor uat --no-dds` …) and run its
-  `preLaunchTask` command before `flutter run`: `./setup_env.sh uat && fvm flutter run --flavor uat -d <device>`.
+  `preLaunchTask` command separately before starting Flutter. A nonzero task exit cancels the launch.
 - `preLaunchTask` matches a `label` in `.vscode/tasks.json`; a task with no `command` is skipped.
-- No entry selected: plain `flutter run`, as before.
+- No entry selected: `flutter run --machine` with the selected mode and device.
 - Supports `program` (Flutter target), `cwd` inside the workspace, `toolArgs`, `deviceId`, `flutterMode`, `request: attach`, and string task arguments. Explicit target/device flags take precedence over configuration fields, then the panel device. Run honors `flutterMode`; dedicated Profile/Release actions override it.
 - `${workspaceFolder}`, `${workspaceRoot}` and `${workspaceFolderBasename}` expand in launch paths, arguments and environment values. VS Code commands, inputs and task dependency graphs are not implemented.
-- `env` accepts string values on POSIX terminals. The terminal command includes these values and can enter shell history. Do not put credentials in the configuration.
-- The task command comes from the repository and runs unreviewed in the terminal. It is shown in the
-  panel and when you select the entry, so select entries only in repositories you trust.
-- Chaining uses `&&`, so Windows needs PowerShell 7+ (Windows PowerShell 5.1 has no `&&`).
+- `env` and arguments are passed directly to the Flutter child process, not through terminal history. The `preLaunchTask` command itself runs in a separate shell. Review it before starting a project and use trusted repositories only.
 - A `launch.json` or `tasks.json` that does not parse fails Run with the parse error instead of falling back to plain `flutter run`.
 
 SSH workspaces have no local files, so the list is empty there.
@@ -86,12 +87,13 @@ Orca has no contribution point for these, so they are not part of the plugin:
 
 Also not implemented: an explicit SDK path (PowerShell and cmd quote differently), creating emulators, opening in Android Studio or Xcode.
 
-Device and emulator listing and FVM detection work on local workspaces only. SSH workspaces use plain `flutter`.
+Managed sessions, device discovery and FVM detection require local workspaces. The worker must be able to start Flutter or FVM directly from PATH. Tested on macOS, not with Windows `.bat` launchers.
 
 ## Development
 
 ```
-node --test src/*.test.mjs
+orca plugin test .
+orca plugin check .
 orca plugin validate .
 ```
 

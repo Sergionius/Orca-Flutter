@@ -3,6 +3,11 @@
 
 // name: the panel and command id. first: the value picked when the current one is not it; second: the other.
 export const TOGGLES = {
+  inspectWidget: { method: 'ext.flutter.inspector.show', key: 'enabled', first: true, second: false },
+  debugPaint: { method: 'ext.flutter.debugPaint', key: 'enabled', first: true, second: false },
+  performanceOverlay: { method: 'ext.flutter.showPerformanceOverlay', key: 'enabled', first: true, second: false },
+  overridePlatform: { method: 'ext.flutter.platformOverride', key: 'value', first: 'android', second: 'iOS' },
+  toggleBrightness: { method: 'ext.flutter.brightnessOverride', key: 'value', first: 'Brightness.dark', second: 'Brightness.light' },
   repaintRainbow: { method: 'ext.flutter.repaintRainbow', key: 'enabled', first: true, second: false },
   slowAnimations: { method: 'ext.flutter.timeDilation', key: 'timeDilation', first: 1, second: 5 },
   debugBanner: { method: 'ext.flutter.debugAllowBanner', key: 'enabled', first: true, second: false },
@@ -46,7 +51,7 @@ export function createVmClient(uri) {
     const socket = new WebSocket(url)
     let next = 1
     const pending = new Map()
-    socket.addEventListener('error', () => reject(new Error(`Could not connect to the VM service at ${url}`)))
+    socket.addEventListener('error', () => reject(new Error('Could not connect to the VM service.')))
     // A call in flight when the socket drops would otherwise wait for the panel's timeout.
     socket.addEventListener('close', () => {
       for (const { reject: fail } of pending.values()) fail(new Error('VM service connection closed'))

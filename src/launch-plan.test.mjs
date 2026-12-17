@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -21,15 +21,15 @@ test('launch command reaches a stand-in flutter process with cwd, env and litera
     cwd: '${workspaceFolder}/mobile', program: 'lib/main dev.dart', env: { LABEL: "it's $(false)" },
     toolArgs: ['--flavor', 'dev'], args: ['--dart-define=NAME=a b'], deviceId: 'chrome', flutterMode: 'profile'
   }
-  const { command, mode } = plan(fields, root)
-  const result = execFileSync('/bin/sh', ['-c', command], { env: { PATH: `${root}:${process.env.PATH}` }, encoding: 'utf8' })
+  const { file, argv, cwd, env, mode } = plan(fields, root)
+  const result = execFileSync(file, argv, { cwd, env: { ...env, PATH: `${root}:${process.env.PATH}` }, encoding: 'utf8' })
   assert.equal(mode, 'profile')
-  assert.deepEqual(result.trim().split('\n'), [fields.env.LABEL, join(root, 'mobile'), 'run', '--profile', '--flavor', 'dev', '--dart-define=NAME=a b', '--target', fields.program, '-d', 'chrome'])
+  assert.deepEqual(result.trim().split('\n'), [fields.env.LABEL, realpathSync(join(root, 'mobile')), 'run', '--machine', '--profile', '--flavor', 'dev', '--dart-define=NAME=a b', '--target', fields.program, '-d', 'chrome'])
 })
 
 test('explicit flags win, and attach does not inherit the run target', () => {
-  assert.equal(plan({ args: ['-d', 'macos', '--target=a.dart'], program: 'b.dart', deviceId: 'chrome', flutterMode: 'profile' }, process.cwd(), 'run --release').command, 'flutter run --release -d macos --target=a.dart')
-  assert.equal(plan({ request: 'attach', program: 'lib/main.dart' }).command, 'flutter attach -d ios')
+  assert.deepEqual(plan({ args: ['-d', 'macos', '--target=a.dart'], program: 'b.dart', deviceId: 'chrome', flutterMode: 'profile' }, process.cwd(), 'run --release').argv, ['run', '--machine', '--release', '-d', 'macos', '--target=a.dart'])
+  assert.deepEqual(plan({ request: 'attach', program: 'lib/main.dart' }).argv, ['attach', '--machine', '-d', 'ios'])
 })
 
 test('rejects invalid values and paths leaving the workspace', (t) => {

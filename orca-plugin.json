@@ -31,9 +31,6 @@
       "kind": "terminal:send"
     },
     {
-      "kind": "terminal:read"
-    },
-    {
       "kind": "storage:own"
     },
     {
@@ -339,7 +336,7 @@
       {
         "key": "hotReloadOnSave",
         "title": "Hot reload on save",
-        "description": "Sends r to the running app after an explicit save of a Dart file in an editor tab. Autosave does not trigger it.",
+        "description": "Requests a confirmed hot reload in the matching debug workspace after an explicit Dart file save. Autosave does not trigger it.",
         "type": "boolean",
         "default": true
       },

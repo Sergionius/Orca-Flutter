@@ -99,11 +99,9 @@ export function shellQuote(value) {
   return `'${value.replaceAll("'", quote)}'`
 }
 
-// `[preLaunchTask &&] flutter run <args> -d <device>`. Values come from the repository's own launch.json.
-// shortcut: `&&` assumes PowerShell 7+ on Windows (not 5.1), revisit if Orca exposes the terminal shell.
-export function runCommandText(base, args = [], preCommand = null, deviceId = null) {
-  const parts = [base, ...args.map(shellQuote)]
-  if (deviceId) parts.push('-d', shellQuote(deviceId))
-  const command = parts.join(' ')
-  return preCommand ? `${preCommand} && ${command}` : command
+// Keep the panel's device selector consistent with the Flutter CLI's explicit device flag.
+export function configuredDevice(config) {
+  const args = [...(Array.isArray(config.toolArgs) ? config.toolArgs : []), ...config.args]
+  const index = args.findIndex((arg) => typeof arg === 'string' && /^(?:--device-id|-d)(?:=|$)/.test(arg))
+  return index < 0 ? config.deviceId : args[index].split('=')[1] ?? args[index + 1]
 }

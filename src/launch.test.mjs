@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { launchConfigurations, runCommandText, stripJsonc } from './launch.mjs'
+import { launchConfigurations, stripJsonc } from './launch.mjs'
 
 const LAUNCH = `{
   // Per-environment entries, like mobile-indigo's .vscode/launch.json
@@ -50,11 +50,7 @@ test('launchConfigurations accepts missing files, a missing task list and a task
   assert.equal(launchConfigurations(LAUNCH, JSON.stringify({ tasks: [{ label: 'setup_uat_env', type: 'npm' }] }))[0].preCommand, null)
 })
 
-test('runCommandText puts the preLaunchTask first and the device last', () => {
-  assert.equal(
-    runCommandText('fvm flutter run', ['--flavor', 'uat', '--no-dds'], './setup_env.sh uat', 'emulator-5554'),
-    './setup_env.sh uat && fvm flutter run --flavor uat --no-dds -d emulator-5554'
-  )
-  assert.equal(runCommandText('fvm flutter run'), 'fvm flutter run')
-  assert.equal(runCommandText('fvm flutter run', ['--dart-define=A=b c'], null, null), "fvm flutter run '--dart-define=A=b c'")
+test('task arguments are quoted separately from the trusted task command', () => {
+  const tasks = { tasks: [{ label: 'setup_uat_env', command: './setup', args: ['a b', 'uat'] }] }
+  assert.equal(launchConfigurations(LAUNCH, JSON.stringify(tasks))[0].preCommand, "./setup 'a b' uat")
 })

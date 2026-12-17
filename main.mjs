@@ -30,21 +30,14 @@ const TERMINAL_COMMANDS = {
   fixApply: { tool: 'dart', title: 'Dart: Fix', args: 'fix --apply' }
 }
 
-// Single keys that `flutter run` understands (checked against flutter_tools resident_runner.dart, SDK 3.35).
-const RUN_KEYS = {
-  inspectWidget: 'i', // widget inspector on the device
-  debugPaint: 'p',
-  performanceOverlay: 'P',
-  overridePlatform: 'o',
-  toggleBrightness: 'b',
-  screenshot: 's',
-  openDevTools: 'v', // launches DevTools in the browser
-  dumpWidgets: 'w',
-  dumpRenderTree: 't'
-}
+const VM_ACTIONS = [
+  'inspectWidget', 'debugPaint', 'performanceOverlay', 'overridePlatform', 'toggleBrightness',
+  'dumpWidgets', 'dumpRenderTree', 'repaintRainbow', 'slowAnimations', 'debugBanner', 'paintBaselines', 'cancelInspectWidget'
+]
 
 const STATES = {
   idle: { label: 'Idle', tone: 'neutral' },
+  stopping: { label: 'Stopping', tone: 'warning' },
   starting: { label: 'Starting', tone: 'warning' },
   running: { label: 'Running', tone: 'success' },
   reloading: { label: 'Reloading', tone: 'warning' },
@@ -69,18 +62,17 @@ export default async function activate(orca) {
     ...Object.fromEntries(
       Object.entries(TERMINAL_COMMANDS).map(([id, command]) => [id, () => session.runCommand(command)])
     ),
-    ...Object.fromEntries(Object.entries(RUN_KEYS).map(([id, key]) => [id, () => session.sendKey(key)])),
+    ...Object.fromEntries(VM_ACTIONS.map((id) => [id, () => session.vm(id)])),
+    openDevTools: () => session.openDevToolsPage(),
+    screenshot: () => session.screenshot(),
     run: () => session.startRun('run'),
     runProfile: () => session.startRun('runProfile'),
     runRelease: () => session.startRun('runRelease'),
     attach: () => session.startRun('attach'),
-    stop: () => session.sendKey('q'),
-    hotReload: () => session.sendKey('r', 'reloading'),
-    hotRestart: () => session.sendKey('R', 'restarting'),
+    stop: () => session.control('stop'),
+    hotReload: () => session.control('reload'),
+    hotRestart: () => session.control('restart'),
     nextDevice: () => session.nextDevice(),
-    ...Object.fromEntries(
-      ['repaintRainbow', 'slowAnimations', 'debugBanner', 'paintBaselines', 'cancelInspectWidget'].map((id) => [id, () => session.vm(id)])
-    ),
     rerun: () => session.rerun(),
     copyVmServiceUri: () => session.copyUri('vm'),
     copyDtdUri: () => session.copyUri('dtd'),
@@ -96,7 +88,7 @@ export default async function activate(orca) {
 
   async function panelAction(action) {
     try {
-      return { message: await action() }
+      return { message: (await action()) ?? null }
     } catch (error) {
       if (!(error instanceof TabUnavailable) || !error.externalUrl) throw error
       return { message: error.message, externalUrl: error.externalUrl }
@@ -125,7 +117,7 @@ export default async function activate(orca) {
   orca.panels.handle('flutter.openFile', async ({ path }) => ({ message: await session.openFile(path) }))
 
   // Runs on an explicit save from an editor tab (not autosave), before the file is written.
-  let reloadTimer
+  const reloadTimers = new Map()
   orca.hooks.on('editor.save.before', async (event, next) => {
     if (!event.path.endsWith('.dart')) return
     const reload = session.reloadForSave(event)
@@ -136,11 +128,11 @@ export default async function activate(orca) {
       if (formatted !== null && formatted !== event.text) result = next({ ...event, text: formatted })
     }
     if (reload && (await orca.settings.get('hotReloadOnSave')) !== false) {
-      clearTimeout(reloadTimer)
-      // Wait for the write to land; nothing happens when no run is active.
-      reloadTimer = setTimeout(() => {
+      clearTimeout(reloadTimers.get(event.workspaceId))
+      reloadTimers.set(event.workspaceId, setTimeout(() => {
+        reloadTimers.delete(event.workspaceId)
         reload().catch((e) => orca.log(String(e?.message ?? e)))
-      }, 700)
+      }, 700))
     }
     return result
   })
@@ -148,5 +140,4 @@ export default async function activate(orca) {
   process.on('exit', () => session.dispose())
   await session.init()
   orca.events.on('workspace.changed', ({ context }) => session.focus(context?.workspaceId ?? null))
-  setInterval(() => void session.tick(), 2000)
 }

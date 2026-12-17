@@ -32,7 +32,7 @@ type Snapshot = {
   progress?: string
   error?: string
   logs?: string[]
-  session: { title: string; device: string | null; mode: string } | null
+  session: { title: string; device: string | null; mode: string; canReload: boolean } | null
 }
 type LaunchConfiguration = { name: string; program?: string; deviceId?: string; flutterMode?: string; preCommand: string | null }
 type Project = { platforms: string[]; extensions: string[] }
@@ -107,6 +107,7 @@ const fallback = atom<{ message: string; externalUrl: string } | null>(null)
 function panelAction(name: 'flutter.do' | 'flutter.openDevToolsPage', input: { id: string } | { page: string }) {
   const request = generation
   set(fallback, null)
+  set(result, null)
   return guarded(async () => {
     const reply = await plugin.request(name, { ...input, workspaceId }, { timeoutMs: 120000 })
     if (request !== generation) return
@@ -239,9 +240,19 @@ async function loadWorkspace(rescan = false, name?: string) {
 
 /** Runs once before the first render; what it pushes to `subscriptions` ends with the panel. */
 export function setup(ctx: { subscriptions: unknown[] }): void {
+  // A components panel can remount in the same JS module after the sidebar is hidden.
+  workspaceId = null
+  generation++
   ctx.subscriptions.push(plugin.on('flutter.state', apply))
   ctx.subscriptions.push(on('workspace.changed', ({ context }) => {
     const id = context?.workspaceId ?? null
+    if (!id) {
+      generation++
+      workspaceId = null
+      set(packages, [])
+      set(result, null)
+      return
+    }
     if (id === workspaceId) return
     workspaceId = id
     set(configuration, null)
@@ -257,7 +268,7 @@ function Controls() {
   const current = read(session)
   const state = read(status)
   const busy = !!current || read(pending)
-  const canReload = state === 'running' && current?.mode === 'debug'
+  const canReload = state === 'running' && current?.mode === 'debug' && current.canReload
   const configsList = read(configs)
   const config = configsList.find((c) => c.name === read(configuration))
   const runMode = current?.mode || read(mode) || config?.flutterMode || 'debug'
@@ -267,7 +278,8 @@ function Controls() {
   if (target && !list.some((d) => d.id === target)) choices.unshift({ value: target, label: `${target} · unavailable` })
   const logs = read(logLines)
   const message = read(result)
-  const error = read(runError) || (message?.tone === 'danger' ? message.text : '')
+  const error = message?.tone === 'danger' ? message.text : read(runError)
+  const needsDevice = !target && list.length > 1 && !current
   return (
     <Stack gap="sm">
       <Row justify="between" align="center">
@@ -276,11 +288,12 @@ function Controls() {
         <IconButton icon="refresh" tooltip="Refresh devices and configurations" label="Refresh" disabled={busy} onPress={() => void loadWorkspace(true)} />
       </Row>
       <Row gap="xs" wrap>
-        <Button size="sm" icon="play" disabled={busy} onPress={() => void act(runMode === 'profile' ? 'runProfile' : runMode === 'release' ? 'runRelease' : read(mode) ? 'runDebug' : 'run')}>Run</Button>
+        <Button size="sm" icon="play" disabled={busy || needsDevice} onPress={() => void act(runMode === 'profile' ? 'runProfile' : runMode === 'release' ? 'runRelease' : read(mode) ? 'runDebug' : 'run')}>Run</Button>
         <Button size="sm" variant="outline" icon="zap" disabled={!canReload} onPress={() => void act('hotReload')}>Reload</Button>
         <Button size="sm" variant="outline" icon="refresh" disabled={!canReload} onPress={() => void act('hotRestart')}>Restart</Button>
         <IconButton size="sm" tone="danger" icon="stop" label="Stop" tooltip="Stop" disabled={!current || state === 'stopping'} onPress={() => void act('stop')} />
       </Row>
+      {read(pending) ? <Text muted>Updating selection…</Text> : needsDevice ? <Text muted>Select a device to run.</Text> : null}
       {current ? <Text muted truncate>{[current.device, current.mode, read(progress)].filter(Boolean).join(' · ')}</Text> : null}
       {error ? <Text tone="danger">{error.split('\n')[0].slice(0, 180)}</Text> : message ? <Text muted size="xs" truncate>{message.text}</Text> : null}
       {error.length > 180 || error.includes('\n') ? <Collapsible title="Error details"><Text size="xs">{error}</Text></Collapsible> : null}

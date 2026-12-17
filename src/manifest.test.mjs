@@ -22,13 +22,7 @@ async function load() {
     settings: { get: async () => undefined },
     host: { call: async () => ({}) }
   }
-  const realSetInterval = globalThis.setInterval
-  globalThis.setInterval = () => ({}) // the poll loop would keep the test process alive
-  try {
-    await activate(orca)
-  } finally {
-    globalThis.setInterval = realSetInterval
-  }
+  await activate(orca)
   return { commands, panels, hooks }
 }
 

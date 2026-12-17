@@ -64,36 +64,6 @@ export function isInside(root, file) {
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
 }
 
-// Newest matching line wins. A line that matches nothing keeps the previous state (returns null).
-const RULES = [
-  [/Application finished\.|Lost connection to device/, 'idle'],
-  [/^\s*(?:Error: )?(?:Failed to build iOS app|Error launching application on |Gradle task \S+ failed with exit code |Failed to compile application\.|Build process failed\.)/, 'idle'],
-  [/Performing hot reload/, 'reloading'],
-  [/Performing hot restart/, 'restarting'],
-  [/Reloaded \d+ of \d+ libraries|Restarted application in|Flutter run key commands/, 'running'],
-  [/Launching |Running Gradle task|Running Xcode build|Building /, 'starting']
-]
-
-export function detectState(lines) {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    for (const [pattern, state] of RULES) if (pattern.test(lines[i])) return state
-  }
-  return null
-}
-
-// `flutter run` prints "The Flutter DevTools debugger and profiler on <device> is available at: <url>" and
-// "A Dart VM Service on <device> is available at: <url>".
-export function extractLinks(lines) {
-  const links = {}
-  for (const line of lines) {
-    const devTools = /Flutter DevTools debugger and profiler on .* is available at: (https?:\/\/\S+)/.exec(line)
-    if (devTools) links.devTools = devTools[1]
-    const vmService = /A Dart VM Service on .* is available at: (https?:\/\/\S+)/.exec(line)
-    if (vmService) links.vmService = vmService[1]
-  }
-  return links
-}
-
 // DevTools pages, in the order of the Dart-Code sidebar. `id` is the DevTools route.
 export const DEVTOOLS_PAGES = [
   { id: 'inspector', title: 'Flutter Inspector', icon: 'search' },

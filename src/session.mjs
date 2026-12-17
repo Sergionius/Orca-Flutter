@@ -5,8 +5,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import {
   DEVTOOLS_PAGES,
-  detectState,
-  extractLinks,
   isInside,
   enablablePlatforms,
   packageRoots,
@@ -18,12 +16,12 @@ import {
   validDeviceId
 } from './run.mjs'
 import { killStale, killTree, pageUrl, startTooling } from './dtd.mjs'
-import { cancelInspect, toggle as toggleVm, vmWsUrl } from './vm.mjs'
+import { callExtension, cancelInspect, toggle as toggleVm, vmWsUrl } from './vm.mjs'
 import { dartCommand, flutterCommand, SDK_MODES } from './sdk.mjs'
-import { launchConfigurations as parseLaunchConfigurations, runCommandText } from './launch.mjs'
+import { configuredDevice, launchConfigurations as parseLaunchConfigurations, shellQuote } from './launch.mjs'
+import { FlutterMachine } from './machine.mjs'
 import { launchPlan } from './launch-plan.mjs'
 import { flutterProjects } from './projects.mjs'
-import { shellQuote } from './launch.mjs'
 
 const execAsync = promisify(exec)
 const execFileAsync = promisify(execFile)
@@ -98,7 +96,7 @@ export class TabUnavailable extends Error {
   }
 }
 
-// Long-running sessions. All of them accept r, R and q in their terminal.
+// The panel can override the mode configured in launch.json.
 const RUN_KINDS = {
   runDebug: { title: 'Flutter: Run', args: 'run --debug', mode: 'debug' },
   run: { title: 'Flutter: Run', args: 'run', mode: 'debug' },
@@ -140,11 +138,12 @@ function runHere(command, ws, { timeout = 60_000 } = {}) {
   return execAsync(command, { cwd: ws.path, timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true })
 }
 
-// One Flutter run per plugin: the selected device and the terminal running `flutter run`.
-// onChange fires whenever either changes, so the status bar and the panel can redraw.
-export function createSession(orca, onChange) {
-  let device = null // { id, name }
-  let run = null // { terminalId, state, links: { devTools?, vmService? } }
+// Inactive workspaces keep their own Flutter process. Only the focused one updates the panel.
+export function createSession(orca, onChange, spawnFlutter = spawn) {
+  let device = null
+  const runs = new Map()
+  const lastKind = new Map()
+  const launching = new Set()
 
   let workspaceId = null
   const preferences = new Map()
@@ -175,25 +174,22 @@ export function createSession(orca, onChange) {
     await remember(id, { packageName: name, configuration: null })
     return snapshot()
   }
-  const activeRun = () => run?.workspaceId === workspaceId ? run : null
-  const snapshot = () => ({
-    workspaceId,
-    projects,
-    packageName: packageName() ?? null,
-    device,
-    configuration,
-    state: activeRun()?.state ?? 'idle',
-    links: activeRun()?.links ?? {},
-    session: activeRun() ? { title: run.title, device: run.device, mode: run.mode } : null
-  })
-  const setRun = (next) => {
-    run = next
-    onChange()
-    void syncTooling()
+  const activeRun = (id = workspaceId) => {
+    const run = runs.get(id)
+    return run && !run.done ? run : null
+  }
+  function snapshot() {
+    const run = activeRun()
+    const output = runs.get(workspaceId)
+    return {
+      workspaceId, projects, packageName: packageName() ?? null, device, configuration,
+      state: run?.state ?? 'idle', progress: run?.progress ?? '', error: output?.error ?? '',
+      logs: output?.logs.slice(-25).map((line) => line.slice(0, 400)) ?? [],
+      session: run ? { title: run.title, device: run.device, mode: run.mode, canReload: run.supportsRestart !== false } : null
+    }
   }
   let tooling = null // Promise of { client, dtd, baseUrl, root, stop }: DTD + DevTools server, started on first use
   let preview = null // { child, url } of `flutter widget-preview start`
-  let lastKind = 'run' // for Rerun
   let configuration = null // name of the .vscode/launch.json entry Run appends args from
   let announced = '' // the debug session last sent to DTD, to send only changes
   let registeredVm = null
@@ -289,7 +285,10 @@ export function createSession(orca, onChange) {
     const selected = preferences.get(ws.id)?.configuration
     return {
       workspaceId: ws.id,
-      configurations: configurations.map(({ name, program, preCommand, deviceId, flutterMode }) => ({ name, program, preCommand, deviceId, flutterMode })),
+      configurations: configurations.map((c) => ({
+        name: c.name, program: c.program ?? null, preCommand: c.preCommand,
+        deviceId: configuredDevice(c) ?? null, flutterMode: c.flutterMode ?? null
+      })),
       selected: configurations.some((c) => c.name === selected) ? selected : null
     }
   }
@@ -304,7 +303,7 @@ export function createSession(orca, onChange) {
     const found = launchList(ws).find((c) => c.name === name)
     if (!found) throw new Error(`Launch configuration not found: ${name}`)
     await remember(ws.id, { configuration: found.name })
-    // The task command comes from the repository and runs in the terminal, so show it at selection time.
+    // Show the project's shell command at selection time.
     return `Configuration: ${found.name}${found.preCommand ? ` (runs \`${found.preCommand}\` before flutter run)` : ''}`
   }
 
@@ -340,81 +339,63 @@ export function createSession(orca, onChange) {
     return runCommand({ tool: 'flutter', title: 'Flutter: Launch Emulator', args: `emulators --launch ${id}` })
   }
 
-  let launching = false
   async function startRun(kindId = 'run') {
-    if (launching) throw new Error('A Flutter launch is already in progress.')
-    launching = true
+    const id = workspaceId
+    if (!id) throw new Error('Focus a Flutter workspace first.')
+    if (launching.has(id) || activeRun(id)) throw new Error('Flutter is already active in this workspace.')
+    launching.add(id)
     try {
-      return await launch(kindId)
+      const ws = await focusedWorkspace()
+      if (ws.id !== id || !ws.path || !packageName()) throw new Error('Select a local Flutter project first.')
+      return await launch(ws, kindId)
     } finally {
-      launching = false
+      launching.delete(id)
     }
   }
 
-  // A failed read or focus can mean a busy host, not a closed terminal.
-  async function terminalGone(current) {
-    try {
-      const { terminals, truncated } = await orca.host.call('terminal.list', { workspaceId: current.workspaceId })
-      return !truncated && !terminals.some((t) => t.id === current.terminalId)
-    } catch {
-      return false
-    }
-  }
-
-  async function launch(kindId) {
+  async function launch(ws, kindId) {
     const kind = RUN_KINDS[kindId]
-    const ws = await focusedWorkspace(orca)
-    if (run) {
-      const current = run
-      if (current.workspaceId !== ws.id) throw new Error('Flutter is running in another workspace. Stop it there first.')
-      try {
-        await orca.host.call('terminal.focus', { terminalId: current.terminalId })
-        return 'Already running: showing its terminal'
-      } catch (error) {
-        if (!(await terminalGone(current)) || run !== current) throw error
-        setRun(null)
-      }
-    }
     const { configuration, device } = preferences.get(ws.id) ?? {}
     const chosen = configuration ? launchList(ws).find((c) => c.name === configuration) : null
     if (configuration && !chosen) {
       await remember(ws.id, { configuration: null })
       throw new Error('The saved launch configuration was removed. Select another one or run again for defaults.')
     }
-    const plan = chosen ? launchPlan(chosen, ws, kind, device, ws.mode) : null
-    const text = plan?.command ?? runCommandText(`${ws.flutter} ${kind.args}`, [], null, device?.id)
-    const deviceId = plan?.deviceId ?? device?.id
-    const title = plan?.attach ? RUN_KINDS.attach.title : kind.title
-    const { terminalId } = await orca.host.call('terminal.create', { workspaceId: ws.id, title, command: text })
-    lastKind = kindId
-    // Record ownership before focus: a focus failure must not orphan a running command.
-    setRun({
-      terminalId, workspaceId: ws.id, state: 'starting', links: {}, title: title.replace('Flutter: ', ''),
-      deviceId, device: deviceId === device?.id ? device?.name ?? null : deviceId,
-      mode: plan?.mode ?? kind.mode, root: plan?.cwd ?? ws.path
-    })
-    await orca.host.call('terminal.focus', { terminalId })
-    return chosen ? `Started ${chosen.name}` : text
+    const plan = launchPlan(chosen ?? { args: [] }, ws, kind, device, ws.mode)
+    if (plan.deviceId === device?.id) plan.device = device?.name
+    if (plan.deviceId && [...runs.values()].some((r) => !r.done && r.deviceId === plan.deviceId && r.root === plan.cwd)) {
+      throw new Error('This project is already running on that device.')
+    }
+    const run = new FlutterMachine(plan, () => {
+      if (runs.get(ws.id) !== run || workspaceId !== ws.id) return
+      onChange()
+      void syncTooling()
+    }, spawnFlutter)
+    runs.set(ws.id, run)
+    lastKind.set(ws.id, kindId)
+    run.start()
+    onChange()
+    if (run.done) throw new Error(run.error)
   }
 
-  // Flutter reads single keys from its terminal (r reload, R restart, q quit, p debug paint, v DevTools...).
-  async function sendKey(text, state) {
-    const current = run
-    if (!current) throw new Error('Nothing is running. Run the app first.')
+  async function control(action, id = workspaceId) {
+    const run = activeRun(id)
+    if (!run) throw new Error('Nothing is running in this workspace.')
     const ctx = await orca.host.call('workspace.readContext', {})
-    if (ctx?.workspaceId !== current.workspaceId) throw new Error('Switch to the workspace running Flutter first.')
-    if (run?.terminalId !== current.terminalId) throw new Error('The Flutter session changed. Try again.')
-    await orca.host.call('terminal.sendText', { terminalId: current.terminalId, text, enter: false })
-    if (state && run?.terminalId === current.terminalId) setRun({ ...run, state })
-    return `Sent "${text}" to flutter run`
+    if (ctx?.workspaceId !== id || workspaceId !== id || activeRun(id) !== run) throw new Error('Flutter session changed. Try again.')
+    if (action === 'stop') {
+      await run.stop()
+      if (run.error) throw new Error(run.error)
+      return 'Stopped'
+    }
+    return run.restart(action === 'restart')
   }
 
-  // Bind the delayed save to the original debug terminal, not whichever run exists 700 ms later.
-  function reloadForSave({ workspaceId, path }) {
-    if (!run?.root || run.workspaceId !== workspaceId || run.mode !== 'debug' || !isInside(run.root, path)) return null
-    const { terminalId } = run
+  function reloadForSave({ workspaceId: id, path }) {
+    const run = activeRun(id)
+    if (!run || run.mode !== 'debug' || !isInside(run.root, path)) return null
     return async () => {
-      if (run?.terminalId === terminalId && run.state === 'running') await sendKey('r', 'reloading')
+      if (activeRun(id) === run && run.state === 'running') await run.restart(false, 'save')
     }
   }
 
@@ -487,11 +468,12 @@ export function createSession(orca, onChange) {
   }
 
   // The Editor service DevTools pages (editor sidebar, property editor) call, as in Dart-Code tooling_daemon.ts.
-  const debugSessions = () =>
-    activeRun()
+  const debugSessions = (id = workspaceId) => {
+    const run = activeRun(id)
+    return run?.appId
       ? [
           {
-            id: 'flutter-run',
+            id: run.appId,
             name: run.title,
             // DTD only accepts the websocket form (http://... gives "Connection failed").
             vmServiceUri: run.links.vmService ? (vmWsUrl(run.links.vmService) ?? undefined) : undefined,
@@ -502,6 +484,7 @@ export function createSession(orca, onChange) {
           }
         ]
       : []
+  }
 
   async function editorDevices(ws) {
     const present = new Set(readdirSync(ws.path, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name))
@@ -527,7 +510,7 @@ export function createSession(orca, onChange) {
         devices: await editorDevices(ws),
         selectedDeviceId: device?.id
       })),
-      client.registerService('Editor', 'getDebugSessions', () => ({ type: 'GetDebugSessionsResult', debugSessions: debugSessions() })),
+      client.registerService('Editor', 'getDebugSessions', () => ({ type: 'GetDebugSessionsResult', debugSessions: debugSessions(ws.id) })),
       // shortcut: Orca gives plugins no cursor events, so there is no active location for the property editor.
       client.registerService('Editor', 'getActiveLocation', () => ({ type: 'ActiveLocation', selections: [] })),
       client.registerService('Editor', 'selectDevice', async ({ deviceId }) => {
@@ -538,8 +521,8 @@ export function createSession(orca, onChange) {
         await enablePlatform(platformType)
         return ok
       }),
-      client.registerService('Editor', 'hotReload', async () => (await sendKey('r', 'reloading'), ok)),
-      client.registerService('Editor', 'hotRestart', async () => (await sendKey('R', 'restarting'), ok)),
+      client.registerService('Editor', 'hotReload', async () => (await control('reload', ws.id), ok)),
+      client.registerService('Editor', 'hotRestart', async () => (await control('restart', ws.id), ok)),
       client.registerService('Editor', 'navigateToCode', async ({ uri }) => {
         if (typeof uri !== 'string' || !uri.startsWith('file:')) throw new Error('Unsupported URI scheme')
         await openFile(fileURLToPath(uri))
@@ -563,7 +546,7 @@ export function createSession(orca, onChange) {
     if (!ws.path) throw new Error('DevTools needs a local workspace')
     if (tooling) {
       const current = await tooling.catch(() => null)
-      if (current?.root === ws.path && current.client.open) return current
+      if (current?.workspaceId === ws.id && current.root === ws.path && current.client.open) return current
       current?.stop()
       tooling = null
       announced = ''
@@ -578,7 +561,7 @@ export function createSession(orca, onChange) {
         t.stop()
         throw error
       }
-      return { ...t, root: ws.path, workspaceId: ws.id }
+      return { ...t, root: ws.path, workspaceRoot: ws.workspaceRoot, workspaceId: ws.id }
     })().catch((error) => {
       tooling = null
       throw error
@@ -617,7 +600,7 @@ export function createSession(orca, onChange) {
 
   async function openSidebar() {
     const t = await ensureTooling()
-    await openOrcaTab(pageUrl(t.baseUrl, 'editorSidebar', { ide: true }), { split: 'right', worktree: t.root, title: 'Flutter Sidebar' })
+    await openOrcaTab(pageUrl(t.baseUrl, 'editorSidebar', { ide: true }), { split: 'right', worktree: t.workspaceRoot, title: 'Flutter Sidebar' })
     return 'Opened the Flutter sidebar'
   }
 
@@ -625,21 +608,26 @@ export function createSession(orca, onChange) {
   async function openDevToolsPage({ page = 'inspector', debugSessionId, requiresDebugSession } = {}) {
     if (typeof page !== 'string' || !/^[A-Za-z0-9_-]+$/.test(page)) throw new Error(`Invalid DevTools page: ${String(page)}`)
     const t = await ensureTooling()
-    const vm = STATIC_PAGES.includes(page) || !activeRun()?.links.vmService || t.workspaceId !== workspaceId ? undefined : (vmWsUrl(run.links.vmService) ?? undefined)
+    const run = activeRun(t.workspaceId)
+    if (t.workspaceId !== workspaceId || (debugSessionId && debugSessionId !== run?.appId)) throw new Error('Flutter session changed.')
+    const vm = STATIC_PAGES.includes(page) || !run?.links.vmService ? undefined : (vmWsUrl(run.links.vmService) ?? undefined)
     if (requiresDebugSession && !vm) throw new Error('Run the app first')
-    void debugSessionId
-    await openOrcaTab(pageUrl(t.baseUrl, page, { vmServiceUri: vm }), { worktree: t.root, title: pageTitle(page) })
+    await openOrcaTab(pageUrl(t.baseUrl, page, { vmServiceUri: vm }), { worktree: t.workspaceRoot, title: pageTitle(page) })
     return `Opened DevTools ${page}`
   }
 
   // Dart-Code widget_preview_server.ts: the preview is served by `flutter widget-preview start --machine --web-server`
   // wired to the same DTD and DevTools server, and shown in a view instead of Chrome.
   async function widgetPreview() {
+    const ws = await focusedWorkspace()
     if (preview && preview.child.exitCode === null) {
-      await openOrcaTab(preview.url, { worktree: preview.root, title: 'Flutter Widget Preview' })
-      return 'Opened the widget preview'
+      if (preview.root === ws.path) {
+        await openOrcaTab(preview.url, { worktree: ws.workspaceRoot, title: 'Flutter Widget Preview' })
+        return 'Opened the widget preview'
+      }
+      killTree(preview.child.pid)
+      preview = null
     }
-    const ws = await focusedWorkspace(orca)
     const t = await ensureTooling()
     const args = `widget-preview start --machine --web-server --dtd-url ${t.dtd.uri} --devtools-server-address ${t.baseUrl}`
     const child = spawn(`${ws.flutter} ${args}`, { cwd: ws.path, shell: true, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] })
@@ -674,15 +662,26 @@ export function createSession(orca, onChange) {
       throw error
     })
     preview = { child, url, root: ws.path }
-    await openOrcaTab(url, { worktree: ws.path, title: 'Flutter Widget Preview' })
+    await openOrcaTab(url, { worktree: ws.workspaceRoot, title: 'Flutter Widget Preview' })
     return 'Opened the widget preview'
   }
 
-  // Flutter service extensions (repaint rainbow, slow animations...) have no key in `flutter run`, so they go
-  // through the VM service like Dart-Code does.
+  async function screenshot() {
+    const run = activeRun()
+    if (!run?.deviceId || !validDeviceId(run.deviceId)) throw new Error('Run Flutter on a device first.')
+    const { stdout } = await execFileAsync(run.plan.file, [...(run.plan.file === 'fvm' ? ['flutter'] : []), 'screenshot', '-d', run.deviceId], { cwd: run.root, timeout: 30000 })
+    return stdout.trim() || 'Screenshot saved'
+  }
+
   async function vm(name) {
     const uri = activeRun()?.links.vmService
     if (!uri) throw new Error('Nothing is running. Run the app first.')
+    if (name === 'dumpWidgets' || name === 'dumpRenderTree') {
+      const run = activeRun()
+      const result = await callExtension(uri, name === 'dumpWidgets' ? 'ext.flutter.debugDumpApp' : 'ext.flutter.debugDumpRenderTree', {})
+      for (const line of String(result?.data ?? '').split('\n')) run.log(line)
+      return 'See Run output'
+    }
     if (name === 'cancelInspectWidget') {
       await cancelInspect(uri)
       return 'Widget inspection off'
@@ -692,15 +691,10 @@ export function createSession(orca, onChange) {
 
   // Dart-Code dart.rerunLastDebugSession: stop the run (if any) and start the same kind again.
   async function rerun() {
-    if (run) {
-      await sendKey('q')
-      for (let i = 0; i < 20 && run; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 500))
-        await tick()
-      }
-      if (run) throw new Error('The run did not stop. Stop it and run again.')
-    }
-    return startRun(lastKind)
+    const id = workspaceId
+    if (activeRun()) await control('stop', id)
+    if (workspaceId !== id) throw new Error('Workspace changed during rerun.')
+    return startRun(lastKind.get(id))
   }
 
   async function copyUri(what) {
@@ -713,7 +707,7 @@ export function createSession(orca, onChange) {
       child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`${tool[0]} exited with ${code}`))))
       child.stdin.end(value)
     })
-    return `Copied ${value}`
+    return 'URI copied'
   }
 
   // Folders with a pubspec.yaml under the workspace, up to 3 levels deep (Dart-Code projectSearchDepth is 5).
@@ -784,29 +778,9 @@ export function createSession(orca, onChange) {
   }
 
   function dispose() {
+    for (const run of runs.values()) if (!run.done) run.signal('SIGTERM')
     if (preview) killTree(preview.child.pid)
     tooling?.then((t) => t.stop()).catch(() => {})
-  }
-
-  async function tick() {
-    const current = run
-    if (!current) return
-    let lines
-    try {
-      const output = await orca.host.call('terminal.read', { terminalId: current.terminalId, maxLines: 60 })
-      lines = output.lines
-    } catch {
-      if (await terminalGone(current) && run === current) setRun(null)
-      return
-    }
-    if (run === current) {
-      const state = detectState(lines)
-      const links = { ...run.links, ...extractLinks(lines) }
-      if (state === 'idle') setRun(null)
-      else if ((state && state !== run.state) || JSON.stringify(links) !== JSON.stringify(run.links)) {
-        setRun({ ...run, state: state ?? run.state, links })
-      }
-    }
   }
 
   return {
@@ -824,7 +798,7 @@ export function createSession(orca, onChange) {
     emulators,
     launchEmulator,
     startRun,
-    sendKey,
+    control,
     reloadForSave,
     analyze,
     openFile,
@@ -834,12 +808,12 @@ export function createSession(orca, onChange) {
     openSidebar,
     openDevToolsPage,
     vm,
+    screenshot,
     rerun,
     copyUri,
     allProjects,
     openInXcode,
     openInAndroidStudio,
-    dispose,
-    tick
+    dispose
   }
 }

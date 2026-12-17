@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -11,6 +13,7 @@ test('workspace switches isolate stored devices, launch selections, commands and
   const workspaces = ['A', 'B'].map((id) => ({ id, path: join(root, id) }))
   for (const { id, path } of workspaces) {
     mkdirSync(join(path, '.vscode'), { recursive: true })
+    writeFileSync(join(path, 'pubspec.yaml'), 'dependencies:\n  flutter:\n    sdk: flutter\n')
     writeFileSync(join(path, '.vscode/launch.json'), JSON.stringify({ configurations: [{ name: id, type: 'dart', args: ['--flavor', id] }] }))
   }
   let workspaceId = 'A'
@@ -23,7 +26,10 @@ test('workspace switches isolate stored devices, launch selections, commands and
       'terminal.create': { terminalId: 'term' }, 'terminal.focus': {}
     })[method] }
   }
-  const s = createSession(orca, () => {})
+  const s = createSession(orca, () => {}, (file, argv) => {
+    assert.deepEqual(argv, ['run', '--machine', '--flavor', 'B', '-d', 'chrome'])
+    return Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() })
+  })
   await s.init()
   await s.selectConfiguration('A', 'A')
   s.focus(workspaceId = 'B')
@@ -32,7 +38,7 @@ test('workspace switches isolate stored devices, launch selections, commands and
   await assert.rejects(s.selectConfiguration('A', 'A'), /Workspace changed/)
   await assert.rejects(s.selectDevice('ios', 'A'), /Workspace changed/)
   await s.selectConfiguration('B', 'B')
-  assert.equal(await s.startRun(), 'Started B')
+  await s.startRun()
   assert.equal(s.snapshot().session.device, 'Chrome')
   s.focus(workspaceId = 'A')
   assert.equal(s.snapshot().session, null)
