@@ -46,13 +46,22 @@ const STATES = {
 
 export default async function activate(orca) {
   const session = createSession(orca, changed)
+  const statusItems = new Map()
 
   function changed() {
     const snapshot = session.snapshot()
     const { label, tone } = STATES[snapshot.state]
-    const update = (params) => orca.host.call('statusBar.update', params).catch((e) => orca.log(String(e?.message ?? e)))
+    const update = (params) => {
+      const key = JSON.stringify(params)
+      if (statusItems.get(params.id) === key) return
+      statusItems.set(params.id, key)
+      return orca.host.call('statusBar.update', params).catch((e) => {
+        statusItems.delete(params.id)
+        orca.log(String(e?.message ?? e))
+      })
+    }
     const visible = snapshot.projects.length > 0
-    void update({ id: 'device', visible, text: snapshot.device?.name ?? 'No device' })
+    void update({ id: 'device', visible, text: snapshot.session?.device ?? snapshot.device?.name ?? 'No device' })
     void update({ id: 'state', visible, text: `Flutter: ${label}`, tone })
     orca.panels.post('flutter.state', snapshot)
   }
@@ -102,7 +111,7 @@ export default async function activate(orca) {
     if (!Object.hasOwn(actions, id)) throw new Error(`Unknown Flutter command: ${id}`)
     return panelAction(actions[id])
   })
-  orca.panels.handle('flutter.context', ({ rescan } = {}) => session.context(rescan === true))
+  orca.panels.handle('flutter.context', (input) => session.context(input?.rescan === true))
   orca.panels.handle('flutter.selectPackage', ({ name, workspaceId }) => session.selectPackage(name, workspaceId))
   orca.panels.handle('flutter.devices', async () => ({ devices: await session.devices(), ...session.snapshot() }))
   orca.panels.handle('flutter.launchConfigurations', () => session.launchConfigurations())
@@ -111,7 +120,7 @@ export default async function activate(orca) {
   orca.panels.handle('flutter.emulators', async () => ({ emulators: await session.emulators() }))
   orca.panels.handle('flutter.launchEmulator', async ({ id }) => ({ message: await session.launchEmulator(id) }))
   orca.panels.handle('flutter.openDevToolsPage', ({ page }) => panelAction(() => session.openDevToolsPage({ page })))
-  orca.panels.handle('flutter.project', ({ platformTypes } = {}) => session.project(platformTypes))
+  orca.panels.handle('flutter.project', (input) => session.project(input?.platformTypes))
   orca.panels.handle('flutter.enablePlatform', async ({ platform }) => ({ message: await session.enablePlatform(platform) }))
   orca.panels.handle('flutter.analyze', () => session.analyze())
   orca.panels.handle('flutter.openFile', async ({ path }) => ({ message: await session.openFile(path) }))
